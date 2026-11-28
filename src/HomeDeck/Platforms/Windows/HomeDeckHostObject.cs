@@ -19,6 +19,7 @@ public class HomeDeckHostObject
     readonly Func<string?, string?, Task<string>>? _appPickSheet;
     readonly Func<string?, bool>? _tokenOk;
     readonly Func<string, Task<string>>? _evalJs;
+    readonly Func<string?, string?, string?, Task<string>>? _filePickSheet;
 
     /// <summary>Relay identity (audit relay): while set, Guard/SiteKey
     /// use this browser-stamped frame origin instead of any page-supplied
@@ -28,7 +29,7 @@ public class HomeDeckHostObject
     /// concurrent relayed calls isolated. Never throws.</summary>
     readonly System.Threading.AsyncLocal<string?> _relayHost = new();
 
-    public HomeDeckHostObject(Action<string> post, AdBlockService? ads, Action? onCancel = null, Func<string?>? sourceProvider = null, Func<string?, string?, Task<string>>? appPickSheet = null, Func<string?, bool>? tokenOk = null, Func<string, Task<string>>? evalJs = null) { _post = post; _ads = ads; _onCancel = onCancel ?? (() => { }); _source = sourceProvider; _appPickSheet = appPickSheet; _tokenOk = tokenOk; _evalJs = evalJs; }
+    public HomeDeckHostObject(Action<string> post, AdBlockService? ads, Action? onCancel = null, Func<string?>? sourceProvider = null, Func<string?, string?, Task<string>>? appPickSheet = null, Func<string?, bool>? tokenOk = null, Func<string, Task<string>>? evalJs = null, Func<string?, string?, string?, Task<string>>? filePickSheet = null) { _post = post; _ads = ads; _onCancel = onCancel ?? (() => { }); _source = sourceProvider; _appPickSheet = appPickSheet; _tokenOk = tokenOk; _evalJs = evalJs; _filePickSheet = filePickSheet; }
 
     /// <summary>File gate with the native-observed caller URL: file://
     /// pages are keyed by their own page file (hash-bound), so a
@@ -554,79 +555,81 @@ public class HomeDeckHostObject
             catch (Exception e) { _post(JsonPair(id, "{\"ok\":false,\"error\":" + Q(e.Message) + "}")); }
         });
 
-    /// <summary>Scoped file access: every op below is gated by HdFileGuard —
-    /// the path must sit under the app's HomeDeck root AND the calling site
-    /// must hold a grant (native allow/deny popup on first use).
-    /// Audit M5: fileRoot is split by caller — file-slot pages get the
-    /// real path behind the same Guard gate as listDir (user's own page,
-    /// trusted after prompt); https/blank callers get a blocked answer
-    /// with no prompt (they never need the raw path; the Windows path
-    /// carries the username). The block is intentional, not a bug.</summary>
-    public void fileRoot(string id, string? tok, string? host)
+    /// <summary>Opaque file handles (batch 3 cutover): the page only ever
+    /// sees ids. browseFiles shows the native sheet (the user picks what
+    /// the site may touch); every op resolves its id under the scoped
+    /// root and dies outside it. Grants stay per-site + page-hash-bound;
+    /// revoking a file grant drops the site's handles. Never throws.</summary>
+    public void browseFiles(string id, string? tok, string? host, string? theme)
         => Task.Run(async () =>
         {
             try
             {
                 if (BadToken(tok)) { DenyToken(id); return; }
-                var key = HdFileGuard.SiteKey(host, _source?.Invoke(), out _, out _);
-                if (!key.StartsWith("file|", StringComparison.Ordinal))
-                { _post(JsonPair(id, "{\"ok\":false,\"error\":\"blocked\"}")); return; }
-                if (!await Guard(host, "list files"))
-                { _post(JsonPair(id, "{\"ok\":false,\"error\":\"denied\"}")); return; }
-                _post(JsonPair(id, "{\"ok\":true,\"data\":{\"root\":" + Q(HdFileGuard.Root) + "}}"));
-            }
-            catch (Exception e) { _post(JsonPair(id, "{\"ok\":false,\"error\":" + Q(e.Message) + "}")); }
-        });
-
-    public void listDir(string id, string? tok, string? host, string? path)
-        => Task.Run(async () =>
-        {
-            try
-            {
-                if (BadToken(tok)) { DenyToken(id); return; }
-                if (!await Guard(host, "list files"))
-                { _post(JsonPair(id, "{\"ok\":false,\"error\":\"denied\"}")); return; }
-                if (string.IsNullOrWhiteSpace(path))
+                var key = SiteKeyFor(host, out var hash, out _);
+                if (!HdFileGuard.RateOk(key, "browseFiles", true)) { _post(JsonPair(id, "{\"ok\":false,\"error\":\"rate-limited\"}")); return; }
+                if (!await Guard(host, "list files")) { _post(JsonPair(id, "{\"ok\":false,\"error\":\"denied\"}")); return; }
+                var sheet = _filePickSheet;
+                if (sheet == null) { _post(JsonPair(id, "{\"ok\":false,\"error\":\"no-sheet\"}")); return; }
+                string picks;
+                try { picks = await sheet(HostFor(host), _relayHost.Value != null ? null : _source?.Invoke(), theme) ?? "{\"ok\":false,\"error\":\"cancelled\"}"; }
+                catch (Exception e) { picks = "{\"ok\":false,\"error\":" + Q(e.Message) + "}"; }
+                string rels = picks;
+                try
                 {
-                    string root = HdFileGuard.Root;
+                    using var doc = System.Text.Json.JsonDocument.Parse(picks);
+                    if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array) { _post(JsonPair(id, picks)); return; }
+                    var entries = new System.Collections.Generic.List<(string rel, string name, bool isDir)>();
+                    foreach (var el in doc.RootElement.EnumerateArray())
+                    {
+                        try
+                        {
+                            if (el.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
+                            var rel = el.TryGetProperty("rel", out var rp) && rp.ValueKind == System.Text.Json.JsonValueKind.String ? rp.GetString() ?? "" : "";
+                            var nm = el.TryGetProperty("name", out var np) && np.ValueKind == System.Text.Json.JsonValueKind.String ? np.GetString() ?? "" : "";
+                            var dir = el.TryGetProperty("isDir", out var dp) && dp.ValueKind == System.Text.Json.JsonValueKind.True;
+                            if (!string.IsNullOrEmpty(rel)) entries.Add((rel, nm, dir));
+                        }
+                        catch { }
+                        if (entries.Count >= 500) break;
+                    }
+                    var minted = HdFileGuard.MintHandles(key, hash, entries);
                     _post(JsonPair(id, System.Text.Json.JsonSerializer.Serialize(new
                     {
                         ok = true,
-                        data = new[] { new { name = "HomeDeck", path = root, isDir = true } }
+                        data = minted.Select(h => new { id = h.Id, name = h.Name, isDir = h.IsDir }).ToArray(),
                     })));
-                    return;
                 }
-                if (!HdFileGuard.IsUnderRoot(path, out var full) || !System.IO.Directory.Exists(full))
-                { _post(JsonPair(id, "{\"ok\":false,\"error\":\"no-dir\"}")); return; }
-                var list = new System.Collections.Generic.List<object>();
-                int n = 0;
-                foreach (var e in System.IO.Directory.EnumerateFileSystemEntries(full))
-                {
-                    if (n++ >= 2000) break;
-                    try
-                    {
-                        bool isDir = System.IO.Directory.Exists(e);
-                        long size = -1;
-                        if (!isDir) { try { size = new System.IO.FileInfo(e).Length; } catch { continue; } }
-                        list.Add(new { name = System.IO.Path.GetFileName(e) ?? e, path = e, isDir, size });
-                    }
-                    catch { }
-                }
-                _post(JsonPair(id, System.Text.Json.JsonSerializer.Serialize(new { ok = true, data = list })));
+                catch { _post(JsonPair(id, picks)); }
             }
             catch (Exception e) { _post(JsonPair(id, "{\"ok\":false,\"error\":" + Q(e.Message) + "}")); }
         });
 
-    public void fileInfo(string id, string? tok, string? host, string? path)
+    public void listDir(string id, string? tok, string? host, string? dirId)
         => Task.Run(async () =>
         {
             try
             {
                 if (BadToken(tok)) { DenyToken(id); return; }
+                var key = SiteKeyFor(host, out var hash, out _);
+                if (!await Guard(host, "list files"))
+                { _post(JsonPair(id, "{\"ok\":false,\"error\":\"denied\"}")); return; }
+                _post(JsonPair(id, System.Text.Json.JsonSerializer.Serialize(new { ok = true, data = HdFileGuard.ListHandleDir(key, hash, dirId) })));
+            }
+            catch (Exception e) { _post(JsonPair(id, "{\"ok\":false,\"error\":" + Q(e.Message) + "}")); }
+        });
+
+    public void fileInfo(string id, string? tok, string? host, string? fileId)
+        => Task.Run(async () =>
+        {
+            try
+            {
+                if (BadToken(tok)) { DenyToken(id); return; }
+                var key = SiteKeyFor(host, out var hash, out _);
                 if (!await Guard(host, "read file info"))
                 { _post(JsonPair(id, "{\"ok\":false,\"error\":\"denied\"}")); return; }
-                if (!HdFileGuard.IsUnderRoot(path, out var full))
-                { _post(JsonPair(id, "{\"ok\":false,\"error\":\"outside-root\"}")); return; }
+                if (!HdFileGuard.ResolveHandle(key, hash, fileId, out var full))
+                { _post(JsonPair(id, "{\"ok\":false,\"error\":\"not-found\"}")); return; }
                 if (System.IO.Directory.Exists(full))
                 { _post(JsonPair(id, "{\"ok\":true,\"data\":{\"name\":" + Q(System.IO.Path.GetFileName(full)) + ",\"isDir\":true,\"size\":-1}}")); return; }
                 if (!System.IO.File.Exists(full)) { _post(JsonPair(id, "{\"ok\":false,\"error\":\"not-found\"}")); return; }
@@ -636,15 +639,16 @@ public class HomeDeckHostObject
             catch (Exception e) { _post(JsonPair(id, "{\"ok\":false,\"error\":" + Q(e.Message) + "}")); }
         });
 
-    public void readFile(string id, string? tok, string? host, string? path)
+    public void readFile(string id, string? tok, string? host, string? fileId)
         => Task.Run(async () =>
         {
             try
             {
                 if (BadToken(tok)) { DenyToken(id); return; }
+                var key = SiteKeyFor(host, out var hash, out _);
                 if (!await Guard(host, "read files"))
                 { _post(JsonPair(id, "{\"ok\":false,\"error\":\"denied\"}")); return; }
-                if (!HdFileGuard.IsUnderRoot(path, out var full) || !System.IO.File.Exists(full))
+                if (!HdFileGuard.ResolveHandle(key, hash, fileId, out var full) || !System.IO.File.Exists(full))
                 { _post(JsonPair(id, "{\"ok\":false,\"error\":\"not-found\"}")); return; }
                 var fi = new System.IO.FileInfo(full);
                 if (fi.Length > 8L * 1024 * 1024) { _post(JsonPair(id, "{\"ok\":false,\"error\":\"too-big\"}")); return; }
@@ -658,56 +662,107 @@ public class HomeDeckHostObject
             catch (Exception e) { _post(JsonPair(id, "{\"ok\":false,\"error\":" + Q(e.Message) + "}")); }
         });
 
-    public void writeFile(string id, string? tok, string? host, string? path, string? base64)
+    public void writeFile(string id, string? tok, string? host, string? fileId, string? base64)
         => Task.Run(async () =>
         {
             try
             {
                 if (BadToken(tok)) { DenyToken(id); return; }
+                var key = SiteKeyFor(host, out var hash, out _);
                 if (!await Guard(host, "write files"))
                 { _post(JsonPair(id, "{\"ok\":false,\"error\":\"denied\"}")); return; }
-                if (!HdFileGuard.IsUnderRoot(path, out var full))
-                { _post(JsonPair(id, "{\"ok\":false,\"error\":\"outside-root\"}")); return; }
+                if (!HdFileGuard.ResolveHandle(key, hash, fileId, out var full) || System.IO.Directory.Exists(full))
+                { _post(JsonPair(id, "{\"ok\":false,\"error\":\"not-found\"}")); return; }
                 if (string.IsNullOrEmpty(base64) || base64.Length > 12L * 1024 * 1024)
                 { _post(JsonPair(id, "{\"ok\":false,\"error\":\"too-big\"}")); return; }
                 byte[] bytes;
                 try { bytes = Convert.FromBase64String(base64); }
                 catch { _post(JsonPair(id, "{\"ok\":false,\"error\":\"bad-base64\"}")); return; }
                 if (bytes.Length > 8L * 1024 * 1024) { _post(JsonPair(id, "{\"ok\":false,\"error\":\"too-big\"}")); return; }
-                try { System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(full) ?? HdFileGuard.Root); }
-                catch { _post(JsonPair(id, "{\"ok\":false,\"error\":\"no-dir\"}")); return; }
                 System.IO.File.WriteAllBytes(full, bytes);
                 _post(JsonPair(id, "{\"ok\":true,\"data\":{\"size\":" + bytes.Length + "}}"));
             }
             catch (Exception e) { _post(JsonPair(id, "{\"ok\":false,\"error\":" + Q(e.Message) + "}")); }
         });
 
-    public void mkdir(string id, string? tok, string? host, string? path)
+    public void createFile(string id, string? tok, string? host, string? parentId, string? name)
         => Task.Run(async () =>
         {
             try
             {
                 if (BadToken(tok)) { DenyToken(id); return; }
-                if (!await Guard(host, "create folders"))
+                var key = SiteKeyFor(host, out var hash, out _);
+                if (!await Guard(host, "write files"))
                 { _post(JsonPair(id, "{\"ok\":false,\"error\":\"denied\"}")); return; }
-                if (!HdFileGuard.IsUnderRoot(path, out var full))
-                { _post(JsonPair(id, "{\"ok\":false,\"error\":\"outside-root\"}")); return; }
-                System.IO.Directory.CreateDirectory(full);
-                _post(JsonPair(id, "{\"ok\":true}"));
+                var clean = HdFileGuard.CleanEntryName(name);
+                if (clean == null) { _post(JsonPair(id, "{\"ok\":false,\"error\":\"bad-name\"}")); return; }
+                string parent;
+                if (string.IsNullOrEmpty(parentId))
+                {
+                    try { parent = System.IO.Path.GetFullPath(HdFileGuard.Root); } catch { _post(JsonPair(id, "{\"ok\":false,\"error\":\"no-dir\"}")); return; }
+                }
+                else if (!HdFileGuard.ResolveHandle(key, hash, parentId, out parent) || !System.IO.Directory.Exists(parent))
+                { _post(JsonPair(id, "{\"ok\":false,\"error\":\"not-found\"}")); return; }
+                string full;
+                try { full = System.IO.Path.GetFullPath(System.IO.Path.Combine(parent, clean)); } catch { _post(JsonPair(id, "{\"ok\":false,\"error\":\"bad-name\"}")); return; }
+                if (System.IO.File.Exists(full) || System.IO.Directory.Exists(full))
+                { _post(JsonPair(id, "{\"ok\":false,\"error\":\"exists\"}")); return; }
+                if (!HdFileGuard.IsUnderRoot(full, out _)) { _post(JsonPair(id, "{\"ok\":false,\"error\":\"outside-root\"}")); return; }
+                try { System.IO.File.WriteAllBytes(full, Array.Empty<byte>()); }
+                catch { _post(JsonPair(id, "{\"ok\":false,\"error\":\"no-dir\"}")); return; }
+                string root;
+                try { root = System.IO.Path.GetFullPath(HdFileGuard.Root); } catch { _post(JsonPair(id, "{\"ok\":false,\"error\":\"no-dir\"}")); return; }
+                var rel = System.IO.Path.GetRelativePath(root, full).Replace('\\', '/');
+                var minted = HdFileGuard.MintHandles(key, hash, new[] { (rel, clean, false) });
+                if (minted.Count == 0) { _post(JsonPair(id, "{\"ok\":false,\"error\":\"denied\"}")); return; }
+                _post(JsonPair(id, "{\"ok\":true,\"data\":{\"id\":" + Q(minted[0].Id) + ",\"name\":" + Q(clean) + "}}"));
             }
             catch (Exception e) { _post(JsonPair(id, "{\"ok\":false,\"error\":" + Q(e.Message) + "}")); }
         });
 
-    public void deleteFile(string id, string? tok, string? host, string? path)
+    public void mkdir(string id, string? tok, string? host, string? parentId, string? name)
         => Task.Run(async () =>
         {
             try
             {
                 if (BadToken(tok)) { DenyToken(id); return; }
+                var key = SiteKeyFor(host, out var hash, out _);
+                if (!await Guard(host, "create folders"))
+                { _post(JsonPair(id, "{\"ok\":false,\"error\":\"denied\"}")); return; }
+                var clean = HdFileGuard.CleanEntryName(name);
+                if (clean == null) { _post(JsonPair(id, "{\"ok\":false,\"error\":\"bad-name\"}")); return; }
+                string parent;
+                if (string.IsNullOrEmpty(parentId))
+                {
+                    try { parent = System.IO.Path.GetFullPath(HdFileGuard.Root); } catch { _post(JsonPair(id, "{\"ok\":false,\"error\":\"no-dir\"}")); return; }
+                }
+                else if (!HdFileGuard.ResolveHandle(key, hash, parentId, out parent) || !System.IO.Directory.Exists(parent))
+                { _post(JsonPair(id, "{\"ok\":false,\"error\":\"not-found\"}")); return; }
+                string full;
+                try { full = System.IO.Path.GetFullPath(System.IO.Path.Combine(parent, clean)); } catch { _post(JsonPair(id, "{\"ok\":false,\"error\":\"bad-name\"}")); return; }
+                if (!HdFileGuard.IsUnderRoot(full, out _)) { _post(JsonPair(id, "{\"ok\":false,\"error\":\"outside-root\"}")); return; }
+                System.IO.Directory.CreateDirectory(full);
+                string root;
+                try { root = System.IO.Path.GetFullPath(HdFileGuard.Root); } catch { _post(JsonPair(id, "{\"ok\":false,\"error\":\"no-dir\"}")); return; }
+                var rel = System.IO.Path.GetRelativePath(root, full).Replace('\\', '/');
+                var minted = HdFileGuard.MintHandles(key, hash, new[] { (rel, clean, true) });
+                if (minted.Count == 0) { _post(JsonPair(id, "{\"ok\":false,\"error\":\"denied\"}")); return; }
+                _post(JsonPair(id, "{\"ok\":true,\"data\":{\"id\":" + Q(minted[0].Id) + ",\"name\":" + Q(clean) + "}}"));
+            }
+            catch (Exception e) { _post(JsonPair(id, "{\"ok\":false,\"error\":" + Q(e.Message) + "}")); }
+        });
+
+    public void deleteFile(string id, string? tok, string? host, string? fileId)
+        => Task.Run(async () =>
+        {
+            try
+            {
+                if (BadToken(tok)) { DenyToken(id); return; }
+                var key = SiteKeyFor(host, out var hash, out _);
                 if (!await Guard(host, "delete files"))
                 { _post(JsonPair(id, "{\"ok\":false,\"error\":\"denied\"}")); return; }
-                if (!HdFileGuard.IsUnderRoot(path, out var full))
-                { _post(JsonPair(id, "{\"ok\":false,\"error\":\"outside-root\"}")); return; }
+                if (!HdFileGuard.ResolveHandle(key, hash, fileId, out var full))
+                { _post(JsonPair(id, "{\"ok\":false,\"error\":\"not-found\"}")); return; }
                 if (System.IO.File.Exists(full)) System.IO.File.Delete(full);
                 else if (System.IO.Directory.Exists(full)) System.IO.Directory.Delete(full, false);
                 else { _post(JsonPair(id, "{\"ok\":false,\"error\":\"not-found\"}")); return; }

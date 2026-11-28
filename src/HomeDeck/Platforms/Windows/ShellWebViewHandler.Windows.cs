@@ -222,7 +222,8 @@ public partial class ShellWebViewHandler
             () => _topUrl,
             (h, u) => AppPickSheet == null ? Task.FromResult("{\"ok\":false,\"error\":\"no-sheet\"}") : AppPickSheet(h, u),
             t => TokenEquals(t, _bridgeToken),
-            async js => await EvalJsAsync(js));
+            async js => await EvalJsAsync(js),
+            (h, u, th) => FilePickSheet == null ? Task.FromResult("{\"ok\":false,\"error\":\"no-sheet\"}") : FilePickSheet(h, u, th));
 
         // The host object can throw ERROR_INVALID_STATE while the browser
         // side isn't ready yet, so registration retries on every navigation

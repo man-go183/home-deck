@@ -82,13 +82,14 @@
       setBrightness: (level) => irelay("setBrightness", [pgHost(), +level]),
       openWifiSettings: () => irelay("openWifiSettings"),
       openBluetoothSettings: () => irelay("openBluetoothSettings"),
-      fileRoot: () => irelay("fileRoot", [pgHost()]),
-      listDir: (path) => irelay("listDir", [pgHost(), path || ""]),
-      fileInfo: (path) => irelay("fileInfo", [pgHost(), path || ""]),
-      readFile: (path) => irelay("readFile", [pgHost(), path || ""]),
-      writeFile: (path, base64) => irelay("writeFile", [pgHost(), path || "", base64 || ""]),
-      deleteFile: (path) => irelay("deleteFile", [pgHost(), path || ""]),
-      mkdir: (path) => irelay("mkdir", [pgHost(), path || ""]),
+      browseFiles: (opts) => irelay("browseFiles", [pgHost(), themeJson(opts)]),
+      listDir: (id) => irelay("listDir", [pgHost(), id || ""]),
+      fileInfo: (id) => irelay("fileInfo", [pgHost(), id || ""]),
+      readFile: (id) => irelay("readFile", [pgHost(), id || ""]),
+      writeFile: (id, base64) => irelay("writeFile", [pgHost(), id || "", base64 || ""]),
+      createFile: (parentId, name) => irelay("createFile", [pgHost(), parentId || "", name || ""]),
+      deleteFile: (id) => irelay("deleteFile", [pgHost(), id || ""]),
+      mkdir: (parentId, name) => irelay("mkdir", [pgHost(), parentId || "", name || ""]),
       pickApps: () => irelay("pickApps", [pgHost()]),
       openApp: (id) => irelay("openApp", [pgHost(), id || ""]),
       pickedApps: () => irelay("pickedApps", [pgHost()]),
@@ -249,6 +250,22 @@
   // one-time site grant can persist instead of asking on every call.
   function pgHost() { try { if (window.location.protocol === "file:") return "local"; return window.location.hostname || ""; } catch (e) { return ""; } }
 
+  // Picker theme hints for browseFiles: explicit opts win, otherwise
+  // the page's own color scheme. Best-effort, native ignores garbage.
+  function themeJson(o) {
+    try {
+      var t = {};
+      if (o && typeof o === "object") {
+        if (typeof o.dark === "boolean") t.dark = o.dark;
+        if (typeof o.accent === "string" && o.accent.length > 0 && o.accent.length <= 32) t.accent = o.accent;
+      } else {
+        try { t.dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches !== false; }
+        catch (e) { t.dark = true; }
+      }
+      return JSON.stringify(t);
+    } catch (e) { return ""; }
+  }
+
   window.HomeDeck = {
     version: "hd/1",
     getBattery: () => callAsync("getBattery", pgHost()),
@@ -263,13 +280,14 @@
     setBrightness: (level) => callAsync("setBrightness", pgHost(), +level),
     openWifiSettings: () => callAsync("openWifiSettings"),
     openBluetoothSettings: () => callAsync("openBluetoothSettings"),
-    fileRoot: () => callAsync("fileRoot", pgHost()),
-    listDir: (path) => callAsync("listDir", pgHost(), path || ""),
-    fileInfo: (path) => callAsync("fileInfo", pgHost(), path || ""),
-    readFile: (path) => callAsync("readFile", pgHost(), path || ""),
-    writeFile: (path, base64) => callAsync("writeFile", pgHost(), path || "", base64 || ""),
-    deleteFile: (path) => callAsync("deleteFile", pgHost(), path || ""),
-    mkdir: (path) => callAsync("mkdir", pgHost(), path || ""),
+    browseFiles: (opts) => callAsync("browseFiles", pgHost(), themeJson(opts)),
+    listDir: (id) => callAsync("listDir", pgHost(), id || ""),
+    fileInfo: (id) => callAsync("fileInfo", pgHost(), id || ""),
+    readFile: (id) => callAsync("readFile", pgHost(), id || ""),
+    writeFile: (id, base64) => callAsync("writeFile", pgHost(), id || "", base64 || ""),
+    createFile: (parentId, name) => callAsync("createFile", pgHost(), parentId || "", name || ""),
+    deleteFile: (id) => callAsync("deleteFile", pgHost(), id || ""),
+    mkdir: (parentId, name) => callAsync("mkdir", pgHost(), parentId || "", name || ""),
     pickApps: () => callAsync("pickApps", pgHost()),
     openApp: (id) => callAsync("openApp", pgHost(), id || ""),
     pickedApps: () => callAsync("pickedApps", pgHost()),

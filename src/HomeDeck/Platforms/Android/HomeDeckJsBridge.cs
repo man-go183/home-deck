@@ -340,17 +340,6 @@ class HomeDeckJsBridge : Java.Lang.Object
                 : new[] { ("android.permission.ACCESS_FINE_LOCATION", true) };
     }
 
-    class MediaReadPermission : Permissions.BasePlatformPermission
-    {
-        public override (string androidPermission, bool isRuntime)[] RequiredPermissions =>
-            OperatingSystem.IsAndroidVersionAtLeast(33)
-                ? new[] { ("android.permission.READ_MEDIA_IMAGES", true), ("android.permission.READ_MEDIA_VIDEO", true), ("android.permission.READ_MEDIA_AUDIO", true) }
-                : new[] { ("android.permission.READ_EXTERNAL_STORAGE", true) };
-    }
-
-    // Note: the pre-31 scan fallback asks for location, which the manifest
-    // no longer declares (getLocation was dropped) — those old devices get
-    // a clean denied from bleScan.
     class HdScanCallback : Android.Bluetooth.LE.ScanCallback
     {
         readonly Dictionary<string, (string name, int rssi)> _seen;
@@ -557,120 +546,106 @@ class HomeDeckJsBridge : Java.Lang.Object
             catch (Exception e) { Resolve(id, "{\"ok\":false,\"error\":" + JsonQuote(e.Message) + "}"); }
         });
 
-    static string? PublicDir(string type)
-    {
-        try { return Android.OS.Environment.GetExternalStoragePublicDirectory(type)?.AbsolutePath; }
-        catch { return null; }
-    }
-
     static string JsonRaw(string? v)
         => System.Text.Json.JsonSerializer.Serialize(v ?? "");
 
-    static bool UnderRoot(string? path, out string full)
-    {
-        full = "";
-        try
-        {
-            if (string.IsNullOrWhiteSpace(path)) return false;
-            string canon;
-            try { canon = new Java.IO.File(path).CanonicalPath ?? ""; }
-            catch { return false; }
-            return HdFileGuard.IsUnderRoot(canon, out full);
-        }
-        catch { return false; }
-    }
-
-    /// <summary>Audit M5: fileRoot is split by caller — file-slot pages
-    /// get the real path behind the same Guard gate as listDir (user's
-    /// own page, trusted after prompt); https/blank callers get a
-    /// blocked answer with no prompt. Intentional, not a bug.</summary>
-    [Android.Webkit.JavascriptInterface, Java.Interop.Export("fileRoot")]
-    public void FileRoot(string id, string? tok, string? host)
+    /// <summary>Opaque file handles (batch 3 cutover): the page only ever
+    /// sees ids. BrowseFiles shows the native sheet (per-call handler
+    /// lookup, same pattern as PickApps); every op resolves its id under
+    /// the scoped root and dies outside it. Never throws.</summary>
+    [Android.Webkit.JavascriptInterface, Java.Interop.Export("browseFiles")]
+    public void BrowseFiles(string id, string? tok, string? host, string? theme)
         => Task.Run(async () =>
         {
             try
             {
                 if (!TokenOk(tok)) { DenyToken(id); return; }
-                var key = HdFileGuard.SiteKey(host, await CallerUrlAsync(), out _, out _);
-                if (!key.StartsWith("file|", StringComparison.Ordinal))
-                { Resolve(id, "{\"ok\":false,\"error\":\"blocked\"}"); return; }
-                if (!await GuardAsync(host, "list files"))
-                { Resolve(id, "{\"ok\":false,\"error\":\"denied\"}"); return; }
-                Resolve(id, "{\"ok\":true,\"data\":{\"root\":" + JsonRaw(HdFileGuard.Root) + "}}");
-            }
-            catch (Exception e) { Resolve(id, "{\"ok\":false,\"error\":" + JsonRaw(e.Message) + "}"); }
-        });
-
-    [Android.Webkit.JavascriptInterface, Java.Interop.Export("listDir")]
-    public void ListDir(string id, string? tok, string? host, string? path)
-        => Task.Run(async () =>
-        {
-            try
-            {
-                if (!TokenOk(tok)) { DenyToken(id); return; }
-                if (!await GuardAsync(host, "list files"))
-                { Resolve(id, "{\"ok\":false,\"error\":\"denied\"}"); return; }
-                if (string.IsNullOrWhiteSpace(path))
+                var (key, hash) = await SiteKeyForAsync(host);
+                if (!HdFileGuard.RateOk(key, "browseFiles", true)) { Resolve(id, "{\"ok\":false,\"error\":\"rate-limited\"}"); return; }
+                if (!await GuardAsync(host, "list files")) { Resolve(id, "{\"ok\":false,\"error\":\"denied\"}"); return; }
+                Handlers.ShellWebViewHandler? hh = null;
+                try { if (_view.TryGetTarget(out var v)) hh = v.Handler as Handlers.ShellWebViewHandler; } catch { }
+                var sheet = hh?.FilePickSheet;
+                if (sheet == null) { Resolve(id, "{\"ok\":false,\"error\":\"no-sheet\"}"); return; }
+                string picks;
+                try { picks = await sheet(HostFor(host), _relayHost.Value != null ? null : await CallerUrlAsync(), theme) ?? "{\"ok\":false,\"error\":\"cancelled\"}"; }
+                catch (Exception e) { picks = "{\"ok\":false,\"error\":" + JsonQuote(e.Message) + "}"; }
+                try
                 {
-                    string root = HdFileGuard.Root;
+                    using var doc = System.Text.Json.JsonDocument.Parse(picks);
+                    if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array) { Resolve(id, picks); return; }
+                    var entries = new System.Collections.Generic.List<(string rel, string name, bool isDir)>();
+                    foreach (var el in doc.RootElement.EnumerateArray())
+                    {
+                        try
+                        {
+                            if (el.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
+                            var rel = el.TryGetProperty("rel", out var rp) && rp.ValueKind == System.Text.Json.JsonValueKind.String ? rp.GetString() ?? "" : "";
+                            var nm = el.TryGetProperty("name", out var np) && np.ValueKind == System.Text.Json.JsonValueKind.String ? np.GetString() ?? "" : "";
+                            var dir = el.TryGetProperty("isDir", out var dp) && dp.ValueKind == System.Text.Json.JsonValueKind.True;
+                            if (!string.IsNullOrEmpty(rel)) entries.Add((rel, nm, dir));
+                        }
+                        catch { }
+                        if (entries.Count >= 500) break;
+                    }
+                    var minted = HdFileGuard.MintHandles(key, hash, entries);
                     Resolve(id, System.Text.Json.JsonSerializer.Serialize(new
                     {
                         ok = true,
-                        data = new[] { new { name = "HomeDeck", path = root, isDir = true } }
+                        data = minted.Select(h => new { id = h.Id, name = h.Name, isDir = h.IsDir }).ToArray(),
                     }));
-                    return;
                 }
-                if (!UnderRoot(path, out var full)) { Resolve(id, "{\"ok\":false,\"error\":\"outside-root\"}"); return; }
-                try { await Permissions.RequestAsync<MediaReadPermission>(); } catch { }
-                var dir = new Java.IO.File(full);
-                if (!dir.Exists() || !dir.IsDirectory) { Resolve(id, "{\"ok\":false,\"error\":\"no-dir\"}"); return; }
-                var files = dir.ListFiles() ?? Array.Empty<Java.IO.File>();
-                var list = new List<object>();
-                foreach (var f in files.Take(2000))
-                {
-                    bool isDir;
-                    long len;
-                    try { isDir = f.IsDirectory; len = isDir ? -1 : f.Length(); }
-                    catch { continue; }
-                    list.Add(new { name = f.Name ?? "", path = f.AbsolutePath ?? "", isDir, size = len });
-                }
-                Resolve(id, System.Text.Json.JsonSerializer.Serialize(new { ok = true, data = list }));
+                catch { Resolve(id, picks); }
+            }
+            catch (Exception e) { Resolve(id, "{\"ok\":false,\"error\":" + JsonQuote(e.Message) + "}"); }
+        });
+
+    [Android.Webkit.JavascriptInterface, Java.Interop.Export("listDir")]
+    public void ListDir(string id, string? tok, string? host, string? dirId)
+        => Task.Run(async () =>
+        {
+            try
+            {
+                if (!TokenOk(tok)) { DenyToken(id); return; }
+                var (key, hash) = await SiteKeyForAsync(host);
+                if (!await GuardAsync(host, "list files")) { Resolve(id, "{\"ok\":false,\"error\":\"denied\"}"); return; }
+                Resolve(id, System.Text.Json.JsonSerializer.Serialize(new { ok = true, data = HdFileGuard.ListHandleDir(key, hash, dirId) }));
             }
             catch (Exception e) { Resolve(id, "{\"ok\":false,\"error\":" + JsonQuote(e.Message) + "}"); }
         });
 
     [Android.Webkit.JavascriptInterface, Java.Interop.Export("fileInfo")]
-    public void FileInfo(string id, string? tok, string? host, string? path)
+    public void FileInfo(string id, string? tok, string? host, string? fileId)
         => Task.Run(async () =>
         {
             try
             {
                 if (!TokenOk(tok)) { DenyToken(id); return; }
-                if (!await GuardAsync(host, "read file info"))
-                { Resolve(id, "{\"ok\":false,\"error\":\"denied\"}"); return; }
-                if (!UnderRoot(path, out var full)) { Resolve(id, "{\"ok\":false,\"error\":\"outside-root\"}"); return; }
+                var (key, hash) = await SiteKeyForAsync(host);
+                if (!await GuardAsync(host, "read file info")) { Resolve(id, "{\"ok\":false,\"error\":\"denied\"}"); return; }
+                if (!HdFileGuard.ResolveHandle(key, hash, fileId, out var full)) { Resolve(id, "{\"ok\":false,\"error\":\"not-found\"}"); return; }
                 var f = new Java.IO.File(full);
                 if (!f.Exists()) { Resolve(id, "{\"ok\":false,\"error\":\"not-found\"}"); return; }
                 bool isDir = f.IsDirectory;
                 Resolve(id, System.Text.Json.JsonSerializer.Serialize(new
                 {
                     ok = true,
-                    data = new { name = f.Name ?? "", path = f.AbsolutePath ?? "", isDir, size = isDir ? -1L : f.Length() }
+                    data = new { name = f.Name ?? "", isDir, size = isDir ? -1L : f.Length() }
                 }));
             }
             catch (Exception e) { Resolve(id, "{\"ok\":false,\"error\":" + JsonQuote(e.Message) + "}"); }
         });
 
     [Android.Webkit.JavascriptInterface, Java.Interop.Export("readFile")]
-    public void ReadFile(string id, string? tok, string? host, string? path)
+    public void ReadFile(string id, string? tok, string? host, string? fileId)
         => Task.Run(async () =>
         {
             try
             {
                 if (!TokenOk(tok)) { DenyToken(id); return; }
-                if (!await GuardAsync(host, "read files"))
-                { Resolve(id, "{\"ok\":false,\"error\":\"denied\"}"); return; }
-                if (!UnderRoot(path, out var full)) { Resolve(id, "{\"ok\":false,\"error\":\"outside-root\"}"); return; }
+                var (key, hash) = await SiteKeyForAsync(host);
+                if (!await GuardAsync(host, "read files")) { Resolve(id, "{\"ok\":false,\"error\":\"denied\"}"); return; }
+                if (!HdFileGuard.ResolveHandle(key, hash, fileId, out var full)) { Resolve(id, "{\"ok\":false,\"error\":\"not-found\"}"); return; }
                 var f = new Java.IO.File(full);
                 if (!f.Exists() || f.IsDirectory) { Resolve(id, "{\"ok\":false,\"error\":\"not-found\"}"); return; }
                 if (f.Length() > 8L * 1024 * 1024) { Resolve(id, "{\"ok\":false,\"error\":\"too-big\"}"); return; }
@@ -685,55 +660,95 @@ class HomeDeckJsBridge : Java.Lang.Object
         });
 
     [Android.Webkit.JavascriptInterface, Java.Interop.Export("writeFile")]
-    public void WriteFile(string id, string? tok, string? host, string? path, string? base64)
+    public void WriteFile(string id, string? tok, string? host, string? fileId, string? base64)
         => Task.Run(async () =>
         {
             try
             {
                 if (!TokenOk(tok)) { DenyToken(id); return; }
-                if (!await GuardAsync(host, "write files"))
-                { Resolve(id, "{\"ok\":false,\"error\":\"denied\"}"); return; }
-                if (!UnderRoot(path, out var full)) { Resolve(id, "{\"ok\":false,\"error\":\"outside-root\"}"); return; }
+                var (key, hash) = await SiteKeyForAsync(host);
+                if (!await GuardAsync(host, "write files")) { Resolve(id, "{\"ok\":false,\"error\":\"denied\"}"); return; }
+                if (!HdFileGuard.ResolveHandle(key, hash, fileId, out var full)) { Resolve(id, "{\"ok\":false,\"error\":\"not-found\"}"); return; }
+                if (System.IO.Directory.Exists(full)) { Resolve(id, "{\"ok\":false,\"error\":\"not-found\"}"); return; }
                 if (string.IsNullOrEmpty(base64) || base64.Length > 12L * 1024 * 1024)
                 { Resolve(id, "{\"ok\":false,\"error\":\"too-big\"}"); return; }
                 byte[] bytes;
                 try { bytes = Convert.FromBase64String(base64); }
                 catch { Resolve(id, "{\"ok\":false,\"error\":\"bad-base64\"}"); return; }
                 if (bytes.Length > 8L * 1024 * 1024) { Resolve(id, "{\"ok\":false,\"error\":\"too-big\"}"); return; }
-                try { System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(full) ?? HdFileGuard.Root); }
-                catch { Resolve(id, "{\"ok\":false,\"error\":\"no-dir\"}"); return; }
                 System.IO.File.WriteAllBytes(full, bytes);
                 Resolve(id, "{\"ok\":true,\"data\":{\"size\":" + bytes.Length + "}}");
             }
             catch (Exception e) { Resolve(id, "{\"ok\":false,\"error\":" + JsonQuote(e.Message) + "}"); }
         });
 
-    [Android.Webkit.JavascriptInterface, Java.Interop.Export("mkdir")]
-    public void Mkdir(string id, string? tok, string? host, string? path)
+    [Android.Webkit.JavascriptInterface, Java.Interop.Export("createFile")]
+    public void CreateFile(string id, string? tok, string? host, string? parentId, string? name)
         => Task.Run(async () =>
         {
             try
             {
                 if (!TokenOk(tok)) { DenyToken(id); return; }
-                if (!await GuardAsync(host, "create folders"))
-                { Resolve(id, "{\"ok\":false,\"error\":\"denied\"}"); return; }
-                if (!UnderRoot(path, out var full)) { Resolve(id, "{\"ok\":false,\"error\":\"outside-root\"}"); return; }
-                System.IO.Directory.CreateDirectory(full);
-                Resolve(id, "{\"ok\":true}");
+                var (key, hash) = await SiteKeyForAsync(host);
+                if (!await GuardAsync(host, "write files")) { Resolve(id, "{\"ok\":false,\"error\":\"denied\"}"); return; }
+                var clean = HdFileGuard.CleanEntryName(name);
+                if (clean == null) { Resolve(id, "{\"ok\":false,\"error\":\"bad-name\"}"); return; }
+                string parent;
+                if (string.IsNullOrEmpty(parentId)) parent = HdFileGuard.Root;
+                else if (!HdFileGuard.ResolveHandle(key, hash, parentId, out parent)) { Resolve(id, "{\"ok\":false,\"error\":\"not-found\"}"); return; }
+                if (!System.IO.Directory.Exists(parent)) { Resolve(id, "{\"ok\":false,\"error\":\"not-found\"}"); return; }
+                string full = System.IO.Path.Combine(parent, clean);
+                if (!HdFileGuard.IsUnderRoot(full, out _)) { Resolve(id, "{\"ok\":false,\"error\":\"outside-root\"}"); return; }
+                if (System.IO.File.Exists(full) || System.IO.Directory.Exists(full)) { Resolve(id, "{\"ok\":false,\"error\":\"exists\"}"); return; }
+                try { System.IO.File.WriteAllBytes(full, new byte[0]); }
+                catch { Resolve(id, "{\"ok\":false,\"error\":\"no-dir\"}"); return; }
+                string root = HdFileGuard.Root;
+                string rel = System.IO.Path.GetRelativePath(root, full).Replace('\\', '/');
+                var minted = HdFileGuard.MintHandles(key, hash, new[] { (rel, clean, false) });
+                if (minted.Count == 0) { Resolve(id, "{\"ok\":false,\"error\":\"denied\"}"); return; }
+                Resolve(id, "{\"ok\":true,\"data\":{\"id\":" + JsonRaw(minted[0].Id) + ",\"name\":" + JsonRaw(clean) + "}}");
+            }
+            catch (Exception e) { Resolve(id, "{\"ok\":false,\"error\":" + JsonQuote(e.Message) + "}"); }
+        });
+
+    [Android.Webkit.JavascriptInterface, Java.Interop.Export("mkdir")]
+    public void Mkdir(string id, string? tok, string? host, string? parentId, string? name)
+        => Task.Run(async () =>
+        {
+            try
+            {
+                if (!TokenOk(tok)) { DenyToken(id); return; }
+                var (key, hash) = await SiteKeyForAsync(host);
+                if (!await GuardAsync(host, "create folders")) { Resolve(id, "{\"ok\":false,\"error\":\"denied\"}"); return; }
+                var clean = HdFileGuard.CleanEntryName(name);
+                if (clean == null) { Resolve(id, "{\"ok\":false,\"error\":\"bad-name\"}"); return; }
+                string parent;
+                if (string.IsNullOrEmpty(parentId)) parent = HdFileGuard.Root;
+                else if (!HdFileGuard.ResolveHandle(key, hash, parentId, out parent)) { Resolve(id, "{\"ok\":false,\"error\":\"not-found\"}"); return; }
+                if (!System.IO.Directory.Exists(parent)) { Resolve(id, "{\"ok\":false,\"error\":\"not-found\"}"); return; }
+                string full = System.IO.Path.Combine(parent, clean);
+                if (!HdFileGuard.IsUnderRoot(full, out _)) { Resolve(id, "{\"ok\":false,\"error\":\"outside-root\"}"); return; }
+                try { System.IO.Directory.CreateDirectory(full); }
+                catch { Resolve(id, "{\"ok\":false,\"error\":\"no-dir\"}"); return; }
+                string root = HdFileGuard.Root;
+                string rel = System.IO.Path.GetRelativePath(root, full).Replace('\\', '/');
+                var minted = HdFileGuard.MintHandles(key, hash, new[] { (rel, clean, true) });
+                if (minted.Count == 0) { Resolve(id, "{\"ok\":false,\"error\":\"denied\"}"); return; }
+                Resolve(id, "{\"ok\":true,\"data\":{\"id\":" + JsonRaw(minted[0].Id) + ",\"name\":" + JsonRaw(clean) + "}}");
             }
             catch (Exception e) { Resolve(id, "{\"ok\":false,\"error\":" + JsonQuote(e.Message) + "}"); }
         });
 
     [Android.Webkit.JavascriptInterface, Java.Interop.Export("deleteFile")]
-    public void DeleteFile(string id, string? tok, string? host, string? path)
+    public void DeleteFile(string id, string? tok, string? host, string? fileId)
         => Task.Run(async () =>
         {
             try
             {
                 if (!TokenOk(tok)) { DenyToken(id); return; }
-                if (!await GuardAsync(host, "delete files"))
-                { Resolve(id, "{\"ok\":false,\"error\":\"denied\"}"); return; }
-                if (!UnderRoot(path, out var full)) { Resolve(id, "{\"ok\":false,\"error\":\"outside-root\"}"); return; }
+                var (key, hash) = await SiteKeyForAsync(host);
+                if (!await GuardAsync(host, "delete files")) { Resolve(id, "{\"ok\":false,\"error\":\"denied\"}"); return; }
+                if (!HdFileGuard.ResolveHandle(key, hash, fileId, out var full)) { Resolve(id, "{\"ok\":false,\"error\":\"not-found\"}"); return; }
                 if (System.IO.File.Exists(full)) System.IO.File.Delete(full);
                 else if (System.IO.Directory.Exists(full) && System.IO.Directory.GetFileSystemEntries(full).Length == 0)
                     System.IO.Directory.Delete(full);
@@ -743,12 +758,6 @@ class HomeDeckJsBridge : Java.Lang.Object
             catch (Exception e) { Resolve(id, "{\"ok\":false,\"error\":" + JsonQuote(e.Message) + "}"); }
         });
 
-    /// <summary>Subframe relay (audit relay): invoked ONLY by the top
-    /// frame's shell.js listener (isTrusted frame message) with the nav
-    /// token this closure holds. origin is browser-stamped and becomes
-    /// the grant identity for this call (top-host override skipped via
-    /// _relayHost); method allowlist excludes relay itself. Answers via
-    /// the method's own Resolve under the same id. Never throws.</summary>
     /// <summary>Media permission check for the WebChromeClient
     /// OnPermissionRequest hook (batch 1+2). Never throws.</summary>
     internal Task<bool> CheckMediaAsync(string op)
@@ -893,6 +902,12 @@ class HomeDeckJsBridge : Java.Lang.Object
             catch (Exception e) { Resolve(id, "{\"ok\":false,\"error\":" + JsonQuote(e.Message) + "}"); }
         });
 
+    /// <summary>Subframe relay (audit relay): invoked ONLY by the top
+    /// frame's shell.js listener (isTrusted frame message) with the nav
+    /// token this closure holds. origin is browser-stamped and becomes
+    /// the grant identity for this call (top-host override skipped via
+    /// _relayHost); method allowlist excludes relay itself. Answers via
+    /// the method's own Resolve under the same id. Never throws.</summary>
     [Android.Webkit.JavascriptInterface, Java.Interop.Export("relay")]
     public void Relay(string id, string? tok, string? origin, string? method, string? argsJson)
         => Task.Run(async () =>

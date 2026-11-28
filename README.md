@@ -62,9 +62,9 @@ exists, capability lands later.
 | `getNotifications()` | ✅ read access (Android listener opt-in; Win UNL grant, MSIX-only) |
 | `notificationAccess()` / `openNotificationSettings()` | ✅ enabled-check + OS settings deep-link |
 | `openWifiSettings()` / `openBluetoothSettings()` | ✅ OS settings deep-link (the app cannot flip radios itself) |
-| `fileRoot()` | ✅ current HomeDeck folder (AppData default, created on first run) |
-| `listDir(path?)` / `fileInfo(path)` / `readFile(path)` | ✅ scoped to picked folder + per-site native allow/deny popup (8 MB cap) |
-| `writeFile(path, base64)` / `mkdir(path)` / `deleteFile(path)` | ✅ same scope + popup; delete is files + empty dirs only |
+| `browseFiles(opts?)` / `listDir(id?)` | ✅ native pick sheet (user-chosen entries only) + id traversal; page sees ids, never paths (cutover: path ops removed) |
+| `fileInfo(id)` / `readFile(id)` | ✅ id-resolved, 8 MB cap |
+| `writeFile(id, base64)` / `createFile(parentId, name)` / `mkdir(parentId, name)` / `deleteFile(id)` | ✅ id-resolved; names sanitized; delete is files + empty dirs only; revoking a file grant drops the site's handles |
 | `pickApps()` / `openApp(id)` / `pickedApps()` | ✅ native multi-select sheet; site learns picked IDs only; launch unpicked = denied; running flags on Windows |
 | popups / cross-site nav | ✅ ask every time (cancel / same tab / new window); `javascript:`/`data:`/custom schemes blocked; transient pages, Back pops |
 | trust | ✅ top-frame-only bridge + per-navigation token + subframe relay (browser-stamped origin is the grant identity); file slots keyed `file|path` + SHA-256 page-hash binding |

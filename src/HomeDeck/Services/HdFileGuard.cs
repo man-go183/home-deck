@@ -344,6 +344,222 @@ public static class HdFileGuard
     }
 
     const string AppPicksKey = "hd.apppicks";
+    const string HandlesKey = "hd.handles";
+    const int MaxHandlesPerSite = 2000;
+
+    /// <summary>Opaque file handle: the page knows id + name only.
+    /// Rel is root-relative ('/' separators), never leaves the app.</summary>
+    public sealed class FileHandle
+    {
+        public string Id { get; set; } = "";
+        public string Rel { get; set; } = "";
+        public string Name { get; set; } = "";
+        public bool IsDir { get; set; }
+    }
+
+    /// <summary>A site's handle set, bound to page bytes for file callers
+    /// (replaced homepage file invalidates handles, same rule as grants).</summary>
+    sealed class HandleSet
+    {
+        public string? H { get; set; }
+        public Dictionary<string, FileHandle> Items { get; set; } = new();
+    }
+
+    static Dictionary<string, HandleSet> LoadHandles()
+    {
+        try
+        {
+            var raw = Preferences.Get(HandlesKey, null);
+            if (!string.IsNullOrEmpty(raw))
+                return System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, HandleSet>>(raw, Json) ?? new();
+        }
+        catch { }
+        return new();
+    }
+
+    static void SaveHandles(Dictionary<string, HandleSet> sets)
+    {
+        try { Preferences.Set(HandlesKey, System.Text.Json.JsonSerializer.Serialize(sets, Json)); } catch { }
+    }
+
+    /// <summary>Entry names the picker may mint (no separators, no
+    /// dot-dot, bounded length). Never throws.</summary>
+    public static string? CleanEntryName(string? name)
+    {
+        try
+        {
+            var n = (name ?? "").Trim().Trim('/', '\\');
+            if (n.Length == 0 || n.Length > 128) return null;
+            if (n == "." || n == "..") return null;
+            foreach (var c in n)
+                if (c == '/' || c == '\\' || c == ':' || c == '\0') return null;
+            if (n.Contains("..")) return null;
+            return n;
+        }
+        catch { return null; }
+    }
+
+    static string? CleanRel(string? rel)
+    {
+        try
+        {
+            var parts = (rel ?? "").Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+            var clean = new System.Collections.Generic.List<string>();
+            foreach (var p in parts)
+            {
+                var c = CleanEntryName(p);
+                if (c == null) return null;
+                clean.Add(c);
+            }
+            if (clean.Count > 32) return null;
+            return string.Join("/", clean);
+        }
+        catch { return null; }
+    }
+
+    /// <summary>Mint opaque ids for root-relative entries (picker output).
+    /// Merges into the site's set (bounded); file callers rebind the set
+    /// to current page bytes. Never throws.</summary>
+    public static List<FileHandle> MintHandles(string siteKey, string? siteHash, IEnumerable<(string rel, string name, bool isDir)> entries)
+    {
+        var out_ = new List<FileHandle>();
+        try
+        {
+            if (string.IsNullOrEmpty(siteKey)) return out_;
+            var sets = LoadHandles();
+            if (!sets.TryGetValue(siteKey, out var set) || set == null) { set = new HandleSet(); sets[siteKey] = set; }
+            if (siteKey.StartsWith("file|", StringComparison.Ordinal)) set.H = siteHash;
+            string root;
+            try { root = Path.GetFullPath(Root); } catch { return out_; }
+            foreach (var e in entries)
+            {
+                try
+                {
+                    if (out_.Count + set.Items.Count >= MaxHandlesPerSite) break;
+                    var rel = CleanRel(e.rel);
+                    if (rel == null) continue;
+                    string full;
+                    try { full = Path.GetFullPath(Path.Combine(root, rel)); } catch { continue; }
+                    if (!full.Equals(root, StringComparison.OrdinalIgnoreCase)
+                        && !full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                        && !full.StartsWith(root + Path.AltDirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    bool isDir;
+                    try { isDir = Directory.Exists(full); } catch { continue; }
+                    if (!isDir) { try { if (!File.Exists(full)) continue; } catch { continue; } }
+                    var h = new FileHandle
+                    {
+                        Id = Guid.NewGuid().ToString("N"),
+                        Rel = rel,
+                        Name = (e.name ?? "").Length > 0 ? (e.name ?? "") : (Path.GetFileName(full) ?? rel),
+                        IsDir = isDir,
+                    };
+                    set.Items[h.Id] = h;
+                    out_.Add(h);
+                }
+                catch { }
+            }
+            SaveHandles(sets);
+        }
+        catch { }
+        return out_;
+    }
+
+    static bool HandlesOk(string siteKey, string? siteHash, HandleSet set)
+    {
+        try
+        {
+            if (!siteKey.StartsWith("file|", StringComparison.Ordinal)) return true;
+            return siteHash != null && set.H != null && set.H.Equals(siteHash, StringComparison.OrdinalIgnoreCase);
+        }
+        catch { return false; }
+    }
+
+    /// <summary>Resolve an id to an absolute path under Root. Fails when
+    /// the id is unknown, the page bytes changed (file callers), or the
+    /// resolved path escapes the root. Never throws.</summary>
+    public static bool ResolveHandle(string siteKey, string? siteHash, string? id, out string full)
+    {
+        full = "";
+        try
+        {
+            if (string.IsNullOrEmpty(siteKey) || string.IsNullOrEmpty(id)) return false;
+            var sets = LoadHandles();
+            if (!sets.TryGetValue(siteKey, out var set) || set == null) return false;
+            if (!HandlesOk(siteKey, siteHash, set)) return false;
+            if (!set.Items.TryGetValue(id, out var h) || h == null) return false;
+            string root;
+            try { root = Path.GetFullPath(Root); } catch { return false; }
+            try { full = Path.GetFullPath(Path.Combine(root, h.Rel.Replace('/', Path.DirectorySeparatorChar))); }
+            catch { return false; }
+            if (!full.Equals(root, StringComparison.OrdinalIgnoreCase)
+                && !full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                && !full.StartsWith(root + Path.AltDirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            { full = ""; return false; }
+            return true;
+        }
+        catch { full = ""; return false; }
+    }
+
+    /// <summary>Drop a site's whole handle set (grant revoke hygiene).
+    /// Never throws.</summary>
+    public static void DropHandles(string siteKey)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(siteKey)) return;
+            var sets = LoadHandles();
+            if (sets.Remove(siteKey)) SaveHandles(sets);
+        }
+        catch { }
+    }
+
+    /// <summary>List a dir handle's children, minting ids as needed
+    /// (empty id = the root itself, returned as a single entry like the
+    /// old listDir("")). Never throws.</summary>
+    public static List<object> ListHandleDir(string siteKey, string? siteHash, string? id)
+    {
+        var list = new List<object>();
+        try
+        {
+            string root;
+            try { root = Path.GetFullPath(Root); } catch { return list; }
+            if (string.IsNullOrEmpty(id))
+            {
+                var minted = MintHandles(siteKey, siteHash, new[] { ("", "HomeDeck", true) });
+                foreach (var h in minted) list.Add(new { id = h.Id, name = h.Name, size = -1L, isDir = true });
+                return list;
+            }
+            if (!ResolveHandle(siteKey, siteHash, id, out var full) || !Directory.Exists(full)) return list;
+            var fresh = new System.Collections.Generic.List<(string rel, string name, bool isDir)>();
+            int n = 0;
+            foreach (var e in Directory.EnumerateFileSystemEntries(full))
+            {
+                if (n++ >= 2000) break;
+                try
+                {
+                    var rel = Path.GetRelativePath(root, e).Replace('\\', '/');
+                    bool isDir = Directory.Exists(e);
+                    long size = -1;
+                    if (!isDir) { try { size = new FileInfo(e).Length; } catch { continue; } }
+                    fresh.Add((rel, Path.GetFileName(e) ?? e, isDir));
+                }
+                catch { }
+            }
+            foreach (var h in MintHandles(siteKey, siteHash, fresh))
+            {
+                long size = -1;
+                try
+                {
+                    if (!h.IsDir && ResolveHandle(siteKey, siteHash, h.Id, out var f)) size = new FileInfo(f).Length;
+                }
+                catch { }
+                list.Add(new { id = h.Id, name = h.Name, size, isDir = h.IsDir });
+            }
+        }
+        catch { }
+        return list;
+    }
 
     /// <summary>Stable site identity shared by every capability store:
     /// file:// callers key by their own page path ("file|…"), https by
@@ -630,7 +846,8 @@ public static class HdFileGuard
 
     /// Revoke: delete the entry (next use re-prompts). For file groups a
     /// legacy bundle is pinned to the sibling so only this group drops.
-    /// Never throws.
+    /// File groups also drop the site's opaque handles (cutover: handles
+    /// are capabilities, useless and gone once the grant is). Never throws.
     public static void DeletePermEntry(string siteKey, string permId)
     {
         try
@@ -644,6 +861,12 @@ public static class HdFileGuard
                 g.Remove(siteKey);
             }
             SaveGrants(g);
+            if (Perms.IsFileGroup(permId))
+            {
+                var sib = Perms.Key(siteKey, Perms.SiblingFile(permId));
+                if (!g.TryGetValue(sib, out var se) || se == null || !se.Always || se.Off)
+                    DropHandles(siteKey);
+            }
         }
         catch { }
     }

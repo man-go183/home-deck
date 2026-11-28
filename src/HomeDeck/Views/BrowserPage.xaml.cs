@@ -71,6 +71,7 @@ public partial class BrowserPage : ContentPage
                 hh.PickCancelRequested = () => CancelPickMode();
                 hh.PopupRouter = RoutePopupAsync;
                 hh.AppPickSheet = PickAppsSheetAsync;
+                hh.FilePickSheet = PickFilesSheetAsync;
             }
         };
 
@@ -319,6 +320,37 @@ public partial class BrowserPage : ContentPage
         catch { name = "Popup"; }
         if (string.IsNullOrEmpty(name)) name = "Popup";
         BindProfile(new Profile { Id = "popup-" + Guid.NewGuid().ToString("N"), Name = name, Url = url, UseLocal = false, AdBlock = _profile?.AdBlock ?? true });
+    }
+
+    /// <summary>Native file-pick sheet provider for the bridge (batch 3
+    /// cutover): native-only scoped browser + modal multi-select. Returns
+    /// picked entries as [{rel,name,size,isDir}] (the bridge mints opaque
+    /// ids from rels) or an error/cancelled object. Runs on a bridge
+    /// thread; the modal marshals its own UI. Never throws.</summary>
+    async Task<string> PickFilesSheetAsync(string? host, string? callerUrl, string? theme)
+    {
+        try
+        {
+            var picked = await FilePickPage.PickAsync(Navigation, theme);
+            if (picked == null) return "{\"ok\":false,\"error\":\"cancelled\"}";
+            var list = new System.Collections.Generic.List<object>();
+            foreach (var p in picked)
+            {
+                try
+                {
+                    if (p == null || string.IsNullOrEmpty(p.Rel)) continue;
+                    list.Add(new { rel = p.Rel, name = p.Name ?? "", size = p.Size, isDir = p.IsDir });
+                }
+                catch { }
+                if (list.Count >= 500) break;
+            }
+            return System.Text.Json.JsonSerializer.Serialize(list);
+        }
+        catch (Exception e)
+        {
+            try { return "{\"ok\":false,\"error\":" + System.Text.Json.JsonSerializer.Serialize(e.Message) + "}"; }
+            catch { return "{\"ok\":false,\"error\":\"failed\"}"; }
+        }
     }
 
     /// <summary>Popup router (ask every time): Cancel / Same tab /

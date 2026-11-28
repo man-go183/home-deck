@@ -141,6 +141,12 @@ public partial class ShellWebViewHandler : WebViewHandler
     /// result JSON (ok/data or ok:false). Wired by the page.</summary>
     public Func<string?, string?, Task<string>>? AppPickSheet;
 
+    /// <summary>Native file-pick sheet (batch 3 cutover): given host +
+    /// caller URL + page theme hints, show the scoped file browser and
+    /// return picked entries as JSON array [{rel,name,size,isDir}] or an
+    /// error/cancelled object. Wired by the page.</summary>
+    public Func<string?, string?, string?, Task<string>>? FilePickSheet;
+
     /// <summary>Popup router: the page shows Cancel / Same tab /
     /// New window and returns 0 / 1 / 2. Wired by the page (it owns
     /// the prompt + the transient page push); platforms only capture
