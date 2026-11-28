@@ -67,15 +67,6 @@ public partial class ShellWebViewHandler
         catch { }
         return Windows.System.VirtualKey.Escape;
     }
-    {
-        try
-        {
-            if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return false;
-            return System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
-                System.Text.Encoding.UTF8.GetBytes(a), System.Text.Encoding.UTF8.GetBytes(b));
-        }
-        catch { return false; }
-    }
 
     /// <summary>True when consumed: pick mode was armed and is now
     /// cancelled. Wired by the page (it owns the armed flag).</summary>
