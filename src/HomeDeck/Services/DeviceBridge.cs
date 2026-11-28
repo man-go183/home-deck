@@ -121,13 +121,18 @@ public static class DeviceBridge
 
     static readonly HttpClient _fetchHttp = new() { Timeout = TimeSpan.FromSeconds(30) };
     const int FetchCap = 10 * 1024 * 1024;
+    // GET-lane request cap (both fetch lanes): the "upload" of a GET-only
+    // lane is the URL itself, so this bounds per-call exfiltration.
+    const int MaxUrlLen = 4096;
 
     public static async Task<string> FetchUrlAsync(string? url)
     {
         try
         {
             if (string.IsNullOrWhiteSpace(url)) return Fail("bad-url");
-            if (!Uri.TryCreate(url!.Trim(), UriKind.Absolute, out var u)
+            var us = url!.Trim();
+            if (us.Length > MaxUrlLen) return Fail("url-too-long");
+            if (!Uri.TryCreate(us, UriKind.Absolute, out var u)
                 || (u.Scheme != Uri.UriSchemeHttp && u.Scheme != Uri.UriSchemeHttps))
                 return Fail("bad-url");
             using var resp = await _fetchHttp.GetAsync(u, HttpCompletionOption.ResponseHeadersRead);
@@ -156,6 +161,105 @@ public static class DeviceBridge
             });
         }
         catch (Exception e) { return Fail(e.Message); }
+    }
+
+    // Media chunk lane (HLS fix): ranged GET for segment/playlist bytes.
+    // Same Fetch grant as fetchUrl but counted on the NORMAL call tier
+    // (player cadence: a segment every few seconds + playlist refreshes),
+    // with a small per-answer cap and an allowlisted header set. The page
+    // declares the lane by calling fetchChunk; content is never sniffed.
+    // Response: {status, contentType, bytes, base64, ranged, truncated}.
+    // ranged = server honored Range (206). A 200 to a ranged request is
+    // truncated to length bytes from 0 and flagged ranged:false — callers
+    // needing [offset, offset+length) must treat that as unusable.
+    static readonly string[] ChunkHeaders =
+        { "Authorization", "Referer", "Origin", "Accept", "Accept-Language", "User-Agent" };
+
+    public static async Task<string> FetchChunkAsync(string? url, string? offsetStr, string? lengthStr, string? headersJson)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(url)) return Fail("bad-url");
+            var us = url!.Trim();
+            if (us.Length > MaxUrlLen) return Fail("url-too-long");
+            if (!Uri.TryCreate(us, UriKind.Absolute, out var u)
+                || (u.Scheme != Uri.UriSchemeHttp && u.Scheme != Uri.UriSchemeHttps))
+                return Fail("bad-url");
+            if (!long.TryParse((offsetStr ?? "0").Trim(), out var offset) || offset < 0) offset = 0;
+            if (!long.TryParse((lengthStr ?? "").Trim(), out var length) || length <= 0) return Fail("bad-length");
+            if (length > FetchCap) return Fail("too-big");
+            if (headersJson != null && headersJson.Length > MaxUrlLen) return Fail("bad-headers");
+            using var req = new HttpRequestMessage(HttpMethod.Get, u);
+            try { req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(offset, offset + length - 1); }
+            catch { return Fail("bad-range"); }
+            try { req.Headers.UserAgent.ParseAdd("HomeDeck/1"); } catch { }
+            ApplyChunkHeaders(req, headersJson);
+            using var resp = await _fetchHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead);
+            bool ranged = (int)resp.StatusCode == 206;
+            using var s = await resp.Content.ReadAsStreamAsync();
+            using var ms = new MemoryStream();
+            var buf = new byte[81920];
+            int n;
+            long total = 0;
+            bool truncated = false;
+            while ((n = await s.ReadAsync(buf)) > 0)
+            {
+                long room = length - total;
+                if (room <= 0) { truncated = true; break; }
+                ms.Write(buf, 0, (int)Math.Min(n, room));
+                total += n;
+            }
+            var bytes = ms.ToArray();
+            return Ok(new
+            {
+                status = (int)resp.StatusCode,
+                contentType = resp.Content.Headers.ContentType?.ToString() ?? "",
+                bytes = bytes.Length,
+                base64 = Convert.ToBase64String(bytes),
+                ranged,
+                truncated,
+            });
+        }
+        catch (Exception e) { return Fail(e.Message); }
+    }
+
+    /// <summary>Allowlisted request headers for the chunk lane. Everything
+    /// else (Host, Content-Length, Connection, cookies, …) is dropped, and
+    /// Range stays lane-managed — the page passes offset/length, never a
+    /// raw Range header. Never throws.</summary>
+    static void ApplyChunkHeaders(HttpRequestMessage req, string? json)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(json)) return;
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return;
+            foreach (var p in doc.RootElement.EnumerateObject())
+            {
+                try
+                {
+                    var name = (p.Name ?? "").Trim();
+                    bool ok = false;
+                    foreach (var a in ChunkHeaders)
+                        if (a.Equals(name, StringComparison.OrdinalIgnoreCase)) { ok = true; break; }
+                    if (!ok) continue;
+                    if (p.Value.ValueKind != JsonValueKind.String) continue;
+                    var val = (p.Value.GetString() ?? "").Trim();
+                    if (val.Length == 0 || val.Length > 2048) continue;
+                    if (name.Equals("User-Agent", StringComparison.OrdinalIgnoreCase))
+                    {
+                        try { req.Headers.UserAgent.Clear(); req.Headers.UserAgent.ParseAdd(val); } catch { }
+                    }
+                    else if (name.Equals("Referer", StringComparison.OrdinalIgnoreCase))
+                    {
+                        try { req.Headers.Referrer = new Uri(val, UriKind.Absolute); } catch { }
+                    }
+                    else req.Headers.TryAddWithoutValidation(name, val);
+                }
+                catch { }
+            }
+        }
+        catch { }
     }
 
     // ---------------- Storage / memory / CPU (batch 1+2) ----------------

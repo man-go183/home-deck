@@ -780,6 +780,21 @@ class HomeDeckJsBridge : Java.Lang.Object
             catch (Exception e) { Resolve(id, "{\"ok\":false,\"error\":" + JsonQuote(e.Message) + "}"); }
         });
 
+    /// <summary>Media chunk lane (HLS fix, Fetch group, normal call tier).
+    /// Ranged GET with allowlisted headers. Never throws.</summary>
+    [Android.Webkit.JavascriptInterface, Java.Interop.Export("fetchChunk")]
+    public void FetchChunk(string id, string? tok, string? host, string? url, string? offset, string? length, string? headers)
+        => Task.Run(async () =>
+        {
+            try
+            {
+                if (!TokenOk(tok)) { DenyToken(id); return; }
+                if (!await GuardAsync(host, "fetch media chunks")) { Resolve(id, "{\"ok\":false,\"error\":\"denied\"}"); return; }
+                Resolve(id, await DeviceBridge.FetchChunkAsync(url, offset, length, headers));
+            }
+            catch (Exception e) { Resolve(id, "{\"ok\":false,\"error\":" + JsonQuote(e.Message) + "}"); }
+        });
+
     /// <summary>App storage space (batch 1+2, Device group). Never throws.</summary>
     [Android.Webkit.JavascriptInterface, Java.Interop.Export("getStorage")]
     public void GetStorage(string id, string? tok, string? host)

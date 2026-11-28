@@ -700,7 +700,7 @@ public static class HdFileGuard
             "read notifications" or "send notifications" => Notifications,
             "scan nearby devices" => Nearby,
             "read device info" or "use vibration" or "read brightness" or "set brightness" => Device,
-            "fetch the web" => Fetch,
+            "fetch the web" or "fetch media chunks" => Fetch,
             "read secrets" or "write secrets" => Secrets,
             "read processes" => Processes,
             "use camera" or "use microphone" => Media,

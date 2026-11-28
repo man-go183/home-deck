@@ -99,6 +99,7 @@
       clipboardWrite: (text) => irelay("clipboardWrite", [pgHost(), text || ""]),
       clipboardRead: () => irelay("clipboardRead", [pgHost()]),
       fetchUrl: (url) => irelay("fetchUrl", [pgHost(), url || ""]),
+      fetchChunk: (url, offset, length, headers) => irelay("fetchChunk", [pgHost(), url || "", numStr(offset), numStr(length), headersJson(headers)]),
       getStorage: () => irelay("getStorage", [pgHost()]),
       getMemory: () => irelay("getMemory", [pgHost()]),
       getCpu: () => irelay("getCpu", [pgHost()]),
@@ -250,6 +251,25 @@
   // one-time site grant can persist instead of asking on every call.
   function pgHost() { try { if (window.location.protocol === "file:") return "local"; return window.location.hostname || ""; } catch (e) { return ""; } }
 
+  // Non-negative integer as a string (offsets can exceed 32 bits, so no |0).
+  function numStr(n) {
+    try {
+      var v = Math.floor(+n || 0);
+      if (!isFinite(v) || v < 0) return "0";
+      return String(v);
+    } catch (e) { return "0"; }
+  }
+
+  // Media-lane headers: object or JSON string in, JSON string out.
+  // Native enforces the allowlist; garbage here just dies there.
+  function headersJson(h) {
+    try {
+      if (!h) return "";
+      if (typeof h === "string") return h.slice(0, 4096);
+      return JSON.stringify(h).slice(0, 4096);
+    } catch (e) { return ""; }
+  }
+
   // Picker theme hints for browseFiles: explicit opts win, otherwise
   // the page's own color scheme. Best-effort, native ignores garbage.
   function themeJson(o) {
@@ -297,6 +317,7 @@
     clipboardWrite: (text) => callAsync("clipboardWrite", pgHost(), text || ""),
     clipboardRead: () => callAsync("clipboardRead", pgHost()),
     fetchUrl: (url) => callAsync("fetchUrl", pgHost(), url || ""),
+    fetchChunk: (url, offset, length, headers) => callAsync("fetchChunk", pgHost(), url || "", numStr(offset), numStr(length), headersJson(headers)),
     getStorage: () => callAsync("getStorage", pgHost()),
     getMemory: () => callAsync("getMemory", pgHost()),
     getCpu: () => callAsync("getCpu", pgHost()),

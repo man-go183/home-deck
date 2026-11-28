@@ -50,7 +50,8 @@ exists, capability lands later.
 | `getBrightness()` / `setBrightness(level)` | ✅ Android in-app window; Win WMI per-machine (fail-soft) |
 | `wifiScan()` | ✅ nearby networks (Win classic WLAN on exe, WinRT on MSIX) |
 | `bluetoothDevices(inquiry)` | ✅ classic devices, no identity needed (both Win builds) |
-| `fetchUrl(url)` | ✅ CORS-free fetch via the app (10 MB cap, Fetch group) |
+| `fetchUrl(url)` | ✅ CORS-free fetch via the app (10 MB cap, 4 KB URL cap, Fetch group) |
+| `fetchChunk(url, offset, length[, headers])` | ✅ ranged GET lane for HLS segments/playlists (normal tier, 10 MB/answer, allowlisted headers only, shared Fetch group) |
 | `getStorage()` | ✅ app-drive space (Device group) |
 | `getMemory()` | ✅ RAM totals (Win; Android ActivityManager; Device group) |
 | `getCpu()` | ✅ overall CPU load (Win only; Device group) |
@@ -68,7 +69,7 @@ exists, capability lands later.
 | `pickApps()` / `openApp(id)` / `pickedApps()` | ✅ native multi-select sheet; site learns picked IDs only; launch unpicked = denied; running flags on Windows |
 | popups / cross-site nav | ✅ ask every time (cancel / same tab / new window); `javascript:`/`data:`/custom schemes blocked; transient pages, Back pops |
 | trust | ✅ top-frame-only bridge + per-navigation token + subframe relay (browser-stamped origin is the grant identity); file slots keyed `file|path` + SHA-256 page-hash binding |
-| rate control | ✅ strict tier (spawns, scans, writes, fetch: 8/60s + 3s gap) + normal tier (reads: 30/10s); over-limit = `rate-limited`, no prompt |
+| rate control | ✅ strict tier (spawns, scans, writes, data fetch: 8/60s + 3s gap) + normal tier (reads + media chunks: 30/10s); over-limit = `rate-limited`, no prompt |
 | app settings | ✅ launch-at-login toggle + remappable picker-exit key (Advanced → SYSTEM, Windows); offline fallback page when network is off at open |
 
 Location was dropped (2026-11-24): no GPS on any build.

@@ -225,6 +225,21 @@ public class HomeDeckHostObject
             catch (Exception e) { _post(JsonPair(id, "{\"ok\":false,\"error\":" + Q(e.Message) + "}")); }
         });
 
+    /// <summary>Media chunk lane (HLS fix): ranged GET under the shared Fetch
+    /// grant, counted on the NORMAL call tier (player cadence). 10 MB/call,
+    /// 4 KB URL cap, allowlisted headers only. Never throws; postback.</summary>
+    public void fetchChunk(string id, string? tok, string? host, string? url, string? offset, string? length, string? headers)
+        => Task.Run(async () =>
+        {
+            try
+            {
+                if (BadToken(tok)) { DenyToken(id); return; }
+                if (!await Guard(host, "fetch media chunks")) { _post(JsonPair(id, "{\"ok\":false,\"error\":\"denied\"}")); return; }
+                _post(JsonPair(id, await DeviceBridge.FetchChunkAsync(url, offset, length, headers)));
+            }
+            catch (Exception e) { _post(JsonPair(id, "{\"ok\":false,\"error\":" + Q(e.Message) + "}")); }
+        });
+
     /// <summary>App-drive space + app-data path (batch 1+2, Device group).
     /// Never throws; answers via postback.</summary>
     public void getStorage(string id, string? tok, string? host)
