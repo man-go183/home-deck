@@ -19,6 +19,7 @@ class HomeDeckJsBridge : Java.Lang.Object
     readonly WeakReference<ShellWebView> _view;
     readonly AdBlockService _ads;
     readonly Action _onCancel;
+    readonly Func<Task<string>>? _printer;
 
     /// <summary>Per-navigation bridge token (audit H1): set by the
     /// handler on every navigation (top-frame-only delivery), required
@@ -58,11 +59,12 @@ class HomeDeckJsBridge : Java.Lang.Object
     /// frame message. AsyncLocal keeps concurrent calls isolated.</summary>
     readonly System.Threading.AsyncLocal<string?> _relayHost = new();
 
-    public HomeDeckJsBridge(ShellWebView view, AdBlockService ads, Action? onCancel = null)
+    public HomeDeckJsBridge(ShellWebView view, AdBlockService ads, Action? onCancel = null, Func<Task<string>>? printer = null)
     {
         _view = new WeakReference<ShellWebView>(view);
         _ads = ads;
         _onCancel = onCancel ?? (() => { });
+        _printer = printer;
     }
 
     void Resolve(string id, string json)
@@ -747,6 +749,150 @@ class HomeDeckJsBridge : Java.Lang.Object
     /// the grant identity for this call (top-host override skipped via
     /// _relayHost); method allowlist excludes relay itself. Answers via
     /// the method's own Resolve under the same id. Never throws.</summary>
+    /// <summary>Media permission check for the WebChromeClient
+    /// OnPermissionRequest hook (batch 1+2). Never throws.</summary>
+    internal Task<bool> CheckMediaAsync(string op)
+    {
+        try { return GuardAsync("", op); }
+        catch { return Task.FromResult(false); }
+    }
+
+    /// <summary>CORS-free fetch (batch 1+2, Fetch group). Never throws.</summary>
+    [Android.Webkit.JavascriptInterface, Java.Interop.Export("fetchUrl")]
+    public void FetchUrl(string id, string? tok, string? host, string? url)
+        => Task.Run(async () =>
+        {
+            try
+            {
+                if (!TokenOk(tok)) { DenyToken(id); return; }
+                if (!await GuardAsync(host, "fetch the web")) { Resolve(id, "{\"ok\":false,\"error\":\"denied\"}"); return; }
+                Resolve(id, await DeviceBridge.FetchUrlAsync(url));
+            }
+            catch (Exception e) { Resolve(id, "{\"ok\":false,\"error\":" + JsonQuote(e.Message) + "}"); }
+        });
+
+    /// <summary>App storage space (batch 1+2, Device group). Never throws.</summary>
+    [Android.Webkit.JavascriptInterface, Java.Interop.Export("getStorage")]
+    public void GetStorage(string id, string? tok, string? host)
+        => Task.Run(async () =>
+        {
+            try
+            {
+                if (!TokenOk(tok)) { DenyToken(id); return; }
+                if (!await GuardAsync(host, "read device info")) { Resolve(id, "{\"ok\":false,\"error\":\"denied\"}"); return; }
+                Resolve(id, DeviceBridge.GetStorage());
+            }
+            catch (Exception e) { Resolve(id, "{\"ok\":false,\"error\":" + JsonQuote(e.Message) + "}"); }
+        });
+
+    /// <summary>System RAM via ActivityManager (batch 1+2, Device group).
+    /// Never throws.</summary>
+    [Android.Webkit.JavascriptInterface, Java.Interop.Export("getMemory")]
+    public void GetMemory(string id, string? tok, string? host)
+        => Task.Run(async () =>
+        {
+            try
+            {
+                if (!TokenOk(tok)) { DenyToken(id); return; }
+                if (!await GuardAsync(host, "read device info")) { Resolve(id, "{\"ok\":false,\"error\":\"denied\"}"); return; }
+                Resolve(id, DeviceBridge.GetMemory());
+            }
+            catch (Exception e) { Resolve(id, "{\"ok\":false,\"error\":" + JsonQuote(e.Message) + "}"); }
+        });
+
+    /// <summary>CPU + process list stay not-implemented on Android
+    /// (RunningLimited precedent); the shared DeviceBridge answers
+    /// honestly. Never throws.</summary>
+    [Android.Webkit.JavascriptInterface, Java.Interop.Export("getCpu")]
+    public void GetCpu(string id, string? tok, string? host)
+        => Task.Run(async () =>
+        {
+            try
+            {
+                if (!TokenOk(tok)) { DenyToken(id); return; }
+                if (!await GuardAsync(host, "read device info")) { Resolve(id, "{\"ok\":false,\"error\":\"denied\"}"); return; }
+                Resolve(id, await DeviceBridge.GetCpuAsync());
+            }
+            catch (Exception e) { Resolve(id, "{\"ok\":false,\"error\":" + JsonQuote(e.Message) + "}"); }
+        });
+
+    [Android.Webkit.JavascriptInterface, Java.Interop.Export("listProcesses")]
+    public void ListProcesses(string id, string? tok, string? host)
+        => Task.Run(async () =>
+        {
+            try
+            {
+                if (!TokenOk(tok)) { DenyToken(id); return; }
+                if (!await GuardAsync(host, "read processes")) { Resolve(id, "{\"ok\":false,\"error\":\"denied\"}"); return; }
+                Resolve(id, DeviceBridge.ListProcesses());
+            }
+            catch (Exception e) { Resolve(id, "{\"ok\":false,\"error\":" + JsonQuote(e.Message) + "}"); }
+        });
+
+    /// <summary>Per-site secrets via SecureStorage, namespaced per site
+    /// (batch 1+2, Secrets group). Never throws.</summary>
+    [Android.Webkit.JavascriptInterface, Java.Interop.Export("secureGet")]
+    public void SecureGet(string id, string? tok, string? host, string? name)
+        => Task.Run(async () =>
+        {
+            try
+            {
+                if (!TokenOk(tok)) { DenyToken(id); return; }
+                var (key, _) = await SiteKeyForAsync(host);
+                if (!await GuardAsync(host, "read secrets")) { Resolve(id, "{\"ok\":false,\"error\":\"denied\"}"); return; }
+                Resolve(id, await DeviceBridge.SecureGetAsync(key, name));
+            }
+            catch (Exception e) { Resolve(id, "{\"ok\":false,\"error\":" + JsonQuote(e.Message) + "}"); }
+        });
+
+    [Android.Webkit.JavascriptInterface, Java.Interop.Export("secureSet")]
+    public void SecureSet(string id, string? tok, string? host, string? name, string? value)
+        => Task.Run(async () =>
+        {
+            try
+            {
+                if (!TokenOk(tok)) { DenyToken(id); return; }
+                var (key, _) = await SiteKeyForAsync(host);
+                if (!await GuardAsync(host, "write secrets")) { Resolve(id, "{\"ok\":false,\"error\":\"denied\"}"); return; }
+                Resolve(id, await DeviceBridge.SecureSetAsync(key, name, value));
+            }
+            catch (Exception e) { Resolve(id, "{\"ok\":false,\"error\":" + JsonQuote(e.Message) + "}"); }
+        });
+
+    [Android.Webkit.JavascriptInterface, Java.Interop.Export("secureDelete")]
+    public void SecureDelete(string id, string? tok, string? host, string? name)
+        => Task.Run(async () =>
+        {
+            try
+            {
+                if (!TokenOk(tok)) { DenyToken(id); return; }
+                var (key, _) = await SiteKeyForAsync(host);
+                if (!await GuardAsync(host, "write secrets")) { Resolve(id, "{\"ok\":false,\"error\":\"denied\"}"); return; }
+                Resolve(id, await DeviceBridge.SecureDeleteAsync(key, name));
+            }
+            catch (Exception e) { Resolve(id, "{\"ok\":false,\"error\":" + JsonQuote(e.Message) + "}"); }
+        });
+
+    /// <summary>System print sheet (batch 1+2). No grant prompt: the OS
+    /// sheet is the consent. Strict rate tier. Never throws.</summary>
+    [Android.Webkit.JavascriptInterface, Java.Interop.Export("printPage")]
+    public void PrintPage(string id, string? tok, string? host)
+        => Task.Run(async () =>
+        {
+            try
+            {
+                if (!TokenOk(tok)) { DenyToken(id); return; }
+                var (key, _) = await SiteKeyForAsync(host);
+                if (!HdFileGuard.RateOk(key, "printPage", true)) { Resolve(id, "{\"ok\":false,\"error\":\"rate-limited\"}"); return; }
+                var pr = _printer;
+                if (pr == null) { Resolve(id, "{\"ok\":false,\"error\":\"no-view\"}"); return; }
+                string json;
+                try { json = await pr(); } catch (Exception e) { json = "{\"ok\":false,\"error\":" + JsonQuote(e.Message) + "}"; }
+                Resolve(id, json);
+            }
+            catch (Exception e) { Resolve(id, "{\"ok\":false,\"error\":" + JsonQuote(e.Message) + "}"); }
+        });
+
     [Android.Webkit.JavascriptInterface, Java.Interop.Export("relay")]
     public void Relay(string id, string? tok, string? origin, string? method, string? argsJson)
         => Task.Run(async () =>

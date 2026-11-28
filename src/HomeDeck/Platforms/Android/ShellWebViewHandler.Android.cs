@@ -5,6 +5,7 @@ using HomeDeck;
 using HomeDeck.Controls;
 using HomeDeck.Services;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Maui.ApplicationModel;
 using Microsoft.Maui.Storage;
 
 namespace HomeDeck.Handlers;
@@ -40,6 +41,29 @@ public partial class ShellWebViewHandler
         catch { return "unknown"; }
     }
 
+    /// <summary>System print sheet for printPage (batch 1+2). The OS
+    /// sheet is the consent; nothing is persisted. Never throws.</summary>
+    Task<string> PrintCurrentPageAsync()
+    {
+        return Task.Run(async () =>
+        {
+            try
+            {
+                var wv = _wv;
+                if (wv == null) return "{\"ok\":false,\"error\":\"no-view\"}";
+                var pm = wv.Context?.GetSystemService(Android.Content.Context.PrintService) as Android.Print.PrintManager;
+                if (pm == null) return "{\"ok\":false,\"error\":\"no-print\"}";
+                var adapter = wv.CreatePrintDocumentAdapter("HomeDeck page");
+                await MainThread.InvokeOnMainThreadAsync(() =>
+                {
+                    try { pm.Print("HomeDeck page", adapter, null); } catch { }
+                });
+                return "{\"ok\":true}";
+            }
+            catch { return "{\"ok\":false,\"error\":\"print failed\"}"; }
+        });
+    }
+
     protected override void ConnectHandler(Android.Webkit.WebView platformView)
     {
         base.ConnectHandler(platformView);
@@ -50,9 +74,11 @@ public partial class ShellWebViewHandler
         platformView.Settings.DomStorageEnabled = true;
         platformView.Settings.SetSupportMultipleWindows(true);
         platformView.Settings.JavaScriptCanOpenWindowsAutomatically = true;
-        platformView.SetWebChromeClient(new ShellWebChromeClient(OnPopupUrl));
         _bridge = new HomeDeckJsBridge((ShellWebView)VirtualView, _ads ?? new AdBlockService(),
-            () => { try { PickCancelRequested?.Invoke(); } catch { } });
+            () => { try { PickCancelRequested?.Invoke(); } catch { } },
+            PrintCurrentPageAsync);
+        platformView.SetWebChromeClient(new ShellWebChromeClient(OnPopupUrl,
+            async op => { try { var b = _bridge; return b != null && await b.CheckMediaAsync(op); } catch { return false; } }));
         platformView.AddJavascriptInterface(_bridge, "HomeDeckNative");
         platformView.SetWebViewClient(new ShellWebViewClient((ShellWebView)VirtualView, _ads, this));
 
@@ -292,7 +318,41 @@ public partial class ShellWebViewHandler
     sealed class ShellWebChromeClient : WebChromeClient
     {
         readonly Func<string, Task> _onUrl;
-        public ShellWebChromeClient(Func<string, Task> onUrl) { _onUrl = onUrl; }
+        readonly Func<string, Task<bool>>? _checkMedia;
+        public ShellWebChromeClient(Func<string, Task> onUrl, Func<string, Task<bool>>? checkMedia = null) { _onUrl = onUrl; _checkMedia = checkMedia; }
+
+        /// <summary>Camera/mic pass-through (batch 1+2): requested
+        /// resources reach the per-site gate; anything ungated is denied.
+        /// Fail-closed. Never throws.</summary>
+        public override void OnPermissionRequest(PermissionRequest? request)
+        {
+            try
+            {
+                var res = request?.GetResources();
+                if (res == null || res.Length == 0 || _checkMedia == null)
+                { try { request?.Deny(); } catch { } return; }
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        var granted = new System.Collections.Generic.List<string>();
+                        foreach (var r in res)
+                        {
+                            string? op = r == "android.webkit.resource.VIDEO_CAPTURE" ? "use camera"
+                                : r == "android.webkit.resource.AUDIO_CAPTURE" ? "use microphone" : null;
+                            if (op == null) continue;
+                            bool ok = false;
+                            try { ok = await _checkMedia(op); } catch { }
+                            if (ok) granted.Add(r);
+                        }
+                        if (granted.Count > 0) request?.Grant(granted.ToArray());
+                        else request?.Deny();
+                    }
+                    catch { try { request?.Deny(); } catch { } }
+                });
+            }
+            catch { try { request?.Deny(); } catch { } }
+        }
 
         public override bool OnCreateWindow(Android.Webkit.WebView? view, bool isDialog, bool isUserGesture, Android.OS.Message? resultMsg)
         {

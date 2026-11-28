@@ -4,6 +4,8 @@ using HomeDeck.Models;
 using HomeDeck.Services;
 using Microsoft.Maui.ApplicationModel;
 using Microsoft.Maui.Graphics;
+using Microsoft.Maui.Networking;
+using Microsoft.Maui.Storage;
 
 namespace HomeDeck.Views;
 
@@ -248,6 +250,33 @@ public partial class BrowserPage : ContentPage
         return p.Url;
     }
 
+    /// <summary>Bundled offline page (batch 1+2): copied from the app
+    /// package to app-data on first offline load, then served as a
+    /// file:// URL like any other local page. First-ever offline launch
+    /// races the copy and falls back to the normal load once. Never throws.</summary>
+    static string? OfflineFallback()
+    {
+        try
+        {
+            var dest = Path.Combine(FileSystem.AppDataDirectory, "offline.html");
+            if (!File.Exists(dest))
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        using var s = await FileSystem.OpenAppPackageFileAsync("offline.html");
+                        using var f = File.OpenWrite(dest);
+                        await s.CopyToAsync(f);
+                    }
+                    catch { }
+                });
+                return null;
+            }
+            return new Uri(dest).AbsoluteUri;
+        }
+        catch { return null; }
+    }
     /// <summary>Native app-pick sheet provider for the bridge: native-only
     /// inventory + modal multi-select + per-site persist. Returns the
     /// picked result JSON (ok/data or ok:false). Runs on a bridge thread;
@@ -369,6 +398,18 @@ public partial class BrowserPage : ContentPage
         // snippet (new documents must not self-arm), then resets + navigates.
         CancelPickMode();
         var target = TargetUrl(p);
+        try
+        {
+            // Bundled offline fallback (batch 1+2): no network + remote
+            // target = serve the tiny local page instead of a dead load.
+            if (!p.UseLocal && target.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                && Connectivity.Current.NetworkAccess != NetworkAccess.Internet)
+            {
+                var off = OfflineFallback();
+                if (off != null) target = off;
+            }
+        }
+        catch { }
         if (p.UseLocal && target == p.Url)
         {
             // Slot empty: friendly error instead of a dead load. No
@@ -991,6 +1032,65 @@ public partial class BrowserPage : ContentPage
             }
             catch { }
         });
+
+#if WINDOWS
+        // ---------- SYSTEM (batch 1+2) ----------
+        AddSection("SYSTEM", dim);
+        var acb = new HdCheckBox { IsChecked = AutoStart.Get(), VerticalOptions = LayoutOptions.Center };
+        var alab = new Label
+        {
+            Text = "Launch at login",
+            TextColor = Colors.White,
+            FontSize = 13,
+            VerticalOptions = LayoutOptions.Center,
+            HorizontalOptions = LayoutOptions.StartAndExpand,
+        };
+        alab.GestureRecognizers.Add(new TapGestureRecognizer
+        {
+            Command = new Command(() => acb.IsChecked = !acb.IsChecked)
+        });
+        acb.CheckedChanged += (_, on) =>
+        {
+            try { acb.IsChecked = AutoStart.Set(on); } catch { }
+        };
+        var arow = new HorizontalStackLayout { Spacing = 10, Padding = new Thickness(10, 8) };
+        arow.Children.Add(acb);
+        arow.Children.Add(alab);
+        AddHoverBg(arow);
+        AdsPanelBody.Children.Add(arow);
+        var keyLab = new Label
+        {
+            Text = "Picker-exit key (e.g. Escape)",
+            TextColor = Colors.White,
+            FontSize = 13,
+            VerticalOptions = LayoutOptions.Center,
+            Padding = new Thickness(10, 4, 10, 0),
+        };
+        AdsPanelBody.Children.Add(keyLab);
+        var keyEntry = new Entry
+        {
+            Text = Preferences.Get("hd.exitKey", "Escape"),
+            TextColor = Colors.White,
+            PlaceholderColor = dim,
+            FontSize = 13,
+            Margin = new Thickness(10, 2, 10, 0),
+        };
+        void CommitKey()
+        {
+            try
+            {
+                var t = (keyEntry.Text ?? "").Trim();
+                if (Enum.TryParse<Windows.System.VirtualKey>(t, true, out _))
+                    Preferences.Set("hd.exitKey", t);
+                else
+                    keyEntry.Text = Preferences.Get("hd.exitKey", "Escape");
+            }
+            catch { }
+        }
+        keyEntry.Completed += (_, _) => CommitKey();
+        keyEntry.Unfocused += (_, _) => CommitKey();
+        AdsPanelBody.Children.Add(keyEntry);
+#endif
 
         // ---------- BRIDGE ----------
         AddSection("BRIDGE", dim);

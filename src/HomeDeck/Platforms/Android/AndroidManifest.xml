@@ -17,6 +17,11 @@
   <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
   <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
   <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+  <!-- Camera/mic serve the hd/1 media gate (batch 1+2): declared so the
+       OS can grant; the per-site prompt still decides per page. -->
+  <uses-permission android:name="android.permission.CAMERA" />
+  <uses-permission android:name="android.permission.RECORD_AUDIO" />
+  <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
   <!-- App-launch bridge: see launcher (MAIN/LAUNCHER) apps to build the
        user pick-list. The site learns only picked package names. -->
   <queries>

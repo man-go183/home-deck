@@ -18,6 +18,7 @@ public class HomeDeckHostObject
     readonly Func<string?>? _source;
     readonly Func<string?, string?, Task<string>>? _appPickSheet;
     readonly Func<string?, bool>? _tokenOk;
+    readonly Func<string, Task<string>>? _evalJs;
 
     /// <summary>Relay identity (audit relay): while set, Guard/SiteKey
     /// use this browser-stamped frame origin instead of any page-supplied
@@ -27,7 +28,7 @@ public class HomeDeckHostObject
     /// concurrent relayed calls isolated. Never throws.</summary>
     readonly System.Threading.AsyncLocal<string?> _relayHost = new();
 
-    public HomeDeckHostObject(Action<string> post, AdBlockService? ads, Action? onCancel = null, Func<string?>? sourceProvider = null, Func<string?, string?, Task<string>>? appPickSheet = null, Func<string?, bool>? tokenOk = null) { _post = post; _ads = ads; _onCancel = onCancel ?? (() => { }); _source = sourceProvider; _appPickSheet = appPickSheet; _tokenOk = tokenOk; }
+    public HomeDeckHostObject(Action<string> post, AdBlockService? ads, Action? onCancel = null, Func<string?>? sourceProvider = null, Func<string?, string?, Task<string>>? appPickSheet = null, Func<string?, bool>? tokenOk = null, Func<string, Task<string>>? evalJs = null) { _post = post; _ads = ads; _onCancel = onCancel ?? (() => { }); _source = sourceProvider; _appPickSheet = appPickSheet; _tokenOk = tokenOk; _evalJs = evalJs; }
 
     /// <summary>File gate with the native-observed caller URL: file://
     /// pages are keyed by their own page file (hash-bound), so a
@@ -195,6 +196,146 @@ public class HomeDeckHostObject
                 if (BadToken(tok)) { DenyToken(id); return; }
                 if (!await Guard(host, "use vibration")) { _post(JsonPair(id, "{\"ok\":false,\"error\":\"denied\"}")); return; }
                 _post(JsonPair(id, DeviceBridge.Vibrate(millis)));
+            }
+            catch (Exception e) { _post(JsonPair(id, "{\"ok\":false,\"error\":" + Q(e.Message) + "}")); }
+        });
+
+    /// <summary>Media permission check for the WebView PermissionRequested
+    /// hook (batch 1+2): camera/microphone prompts go through the normal
+    /// per-site gate. Never throws.</summary>
+    internal Task<bool> CheckMediaAsync(string op)
+    {
+        try { return Guard(HostFor(""), op); }
+        catch { return Task.FromResult(false); }
+    }
+
+    /// <summary>CORS-free fetch (batch 1+2): the app fetches, the page
+    /// gets status + bytes. Strict rate tier (megabytes per call).
+    /// Never throws; answers via postback.</summary>
+    public void fetchUrl(string id, string? tok, string? host, string? url)
+        => Task.Run(async () =>
+        {
+            try
+            {
+                if (BadToken(tok)) { DenyToken(id); return; }
+                if (!await Guard(host, "fetch the web")) { _post(JsonPair(id, "{\"ok\":false,\"error\":\"denied\"}")); return; }
+                _post(JsonPair(id, await DeviceBridge.FetchUrlAsync(url)));
+            }
+            catch (Exception e) { _post(JsonPair(id, "{\"ok\":false,\"error\":" + Q(e.Message) + "}")); }
+        });
+
+    /// <summary>App-drive space + app-data path (batch 1+2, Device group).
+    /// Never throws; answers via postback.</summary>
+    public void getStorage(string id, string? tok, string? host)
+        => Task.Run(async () =>
+        {
+            try
+            {
+                if (BadToken(tok)) { DenyToken(id); return; }
+                if (!await Guard(host, "read device info")) { _post(JsonPair(id, "{\"ok\":false,\"error\":\"denied\"}")); return; }
+                _post(JsonPair(id, DeviceBridge.GetStorage()));
+            }
+            catch (Exception e) { _post(JsonPair(id, "{\"ok\":false,\"error\":" + Q(e.Message) + "}")); }
+        });
+
+    /// <summary>System RAM totals (batch 1+2, Device group).
+    /// Never throws; answers via postback.</summary>
+    public void getMemory(string id, string? tok, string? host)
+        => Task.Run(async () =>
+        {
+            try
+            {
+                if (BadToken(tok)) { DenyToken(id); return; }
+                if (!await Guard(host, "read device info")) { _post(JsonPair(id, "{\"ok\":false,\"error\":\"denied\"}")); return; }
+                _post(JsonPair(id, DeviceBridge.GetMemory()));
+            }
+            catch (Exception e) { _post(JsonPair(id, "{\"ok\":false,\"error\":" + Q(e.Message) + "}")); }
+        });
+
+    /// <summary>Overall CPU load, two close samples (batch 1+2, Device group).
+    /// Never throws; answers via postback.</summary>
+    public void getCpu(string id, string? tok, string? host)
+        => Task.Run(async () =>
+        {
+            try
+            {
+                if (BadToken(tok)) { DenyToken(id); return; }
+                if (!await Guard(host, "read device info")) { _post(JsonPair(id, "{\"ok\":false,\"error\":\"denied\"}")); return; }
+                _post(JsonPair(id, await DeviceBridge.GetCpuAsync()));
+            }
+            catch (Exception e) { _post(JsonPair(id, "{\"ok\":false,\"error\":" + Q(e.Message) + "}")); }
+        });
+
+    /// <summary>Top processes by RAM, names only (batch 1+2, Processes
+    /// group, strict rate tier). Never throws; answers via postback.</summary>
+    public void listProcesses(string id, string? tok, string? host)
+        => Task.Run(async () =>
+        {
+            try
+            {
+                if (BadToken(tok)) { DenyToken(id); return; }
+                if (!await Guard(host, "read processes")) { _post(JsonPair(id, "{\"ok\":false,\"error\":\"denied\"}")); return; }
+                _post(JsonPair(id, DeviceBridge.ListProcesses()));
+            }
+            catch (Exception e) { _post(JsonPair(id, "{\"ok\":false,\"error\":" + Q(e.Message) + "}")); }
+        });
+
+    /// <summary>Per-site secret read/write/delete (batch 1+2, Secrets
+    /// group; DPAPI-encrypted on Windows). Never throws; answers via postback.</summary>
+    public void secureGet(string id, string? tok, string? host, string? name)
+        => Task.Run(async () =>
+        {
+            try
+            {
+                if (BadToken(tok)) { DenyToken(id); return; }
+                var key = SiteKeyFor(host, out var hash, out _);
+                if (!await Guard(host, "read secrets")) { _post(JsonPair(id, "{\"ok\":false,\"error\":\"denied\"}")); return; }
+                _post(JsonPair(id, await DeviceBridge.SecureGetAsync(key, name)));
+            }
+            catch (Exception e) { _post(JsonPair(id, "{\"ok\":false,\"error\":" + Q(e.Message) + "}")); }
+        });
+
+    public void secureSet(string id, string? tok, string? host, string? name, string? value)
+        => Task.Run(async () =>
+        {
+            try
+            {
+                if (BadToken(tok)) { DenyToken(id); return; }
+                var key = SiteKeyFor(host, out var hash, out _);
+                if (!await Guard(host, "write secrets")) { _post(JsonPair(id, "{\"ok\":false,\"error\":\"denied\"}")); return; }
+                _post(JsonPair(id, await DeviceBridge.SecureSetAsync(key, name, value)));
+            }
+            catch (Exception e) { _post(JsonPair(id, "{\"ok\":false,\"error\":" + Q(e.Message) + "}")); }
+        });
+
+    public void secureDelete(string id, string? tok, string? host, string? name)
+        => Task.Run(async () =>
+        {
+            try
+            {
+                if (BadToken(tok)) { DenyToken(id); return; }
+                var key = SiteKeyFor(host, out var hash, out _);
+                if (!await Guard(host, "write secrets")) { _post(JsonPair(id, "{\"ok\":false,\"error\":\"denied\"}")); return; }
+                _post(JsonPair(id, await DeviceBridge.SecureDeleteAsync(key, name)));
+            }
+            catch (Exception e) { _post(JsonPair(id, "{\"ok\":false,\"error\":" + Q(e.Message) + "}")); }
+        });
+
+    /// <summary>Print the current page via the OS print UI (batch 1+2).
+    /// No grant prompt: the visible OS dialog is the consent. Strict
+    /// rate tier against machine-speed loops. Never throws.</summary>
+    public void printPage(string id, string? tok, string? host)
+        => Task.Run(async () =>
+        {
+            try
+            {
+                if (BadToken(tok)) { DenyToken(id); return; }
+                var sk = SiteKeyFor(host, out _, out _);
+                if (!HdFileGuard.RateOk(sk, "printPage", true)) { _post(JsonPair(id, "{\"ok\":false,\"error\":\"rate-limited\"}")); return; }
+                var ev = _evalJs;
+                if (ev == null) { _post(JsonPair(id, "{\"ok\":false,\"error\":\"no-view\"}")); return; }
+                try { await ev("window.print()"); } catch { }
+                _post(JsonPair(id, "{\"ok\":true}"));
             }
             catch (Exception e) { _post(JsonPair(id, "{\"ok\":false,\"error\":" + Q(e.Message) + "}")); }
         });

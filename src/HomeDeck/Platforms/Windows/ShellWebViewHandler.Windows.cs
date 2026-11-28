@@ -54,6 +54,29 @@ public partial class ShellWebViewHandler
         catch { return false; }
     }
 
+    /// <summary>Remappable picker-exit key (Advanced settings, hd.exitKey,
+    /// default Escape). Read per keypress so settings apply instantly.
+    /// Never throws.</summary>
+    static Windows.System.VirtualKey ExitKey()
+    {
+        try
+        {
+            var s = Preferences.Get("hd.exitKey", "Escape");
+            if (Enum.TryParse<Windows.System.VirtualKey>(s, true, out var k)) return k;
+        }
+        catch { }
+        return Windows.System.VirtualKey.Escape;
+    }
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return false;
+            return System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+                System.Text.Encoding.UTF8.GetBytes(a), System.Text.Encoding.UTF8.GetBytes(b));
+        }
+        catch { return false; }
+    }
+
     /// <summary>True when consumed: pick mode was armed and is now
     /// cancelled. Wired by the page (it owns the armed flag).</summary>
     public Func<bool>? PickEscPressed;
@@ -207,7 +230,8 @@ public partial class ShellWebViewHandler
             () => { try { PickCancelRequested?.Invoke(); } catch { } },
             () => _topUrl,
             (h, u) => AppPickSheet == null ? Task.FromResult("{\"ok\":false,\"error\":\"no-sheet\"}") : AppPickSheet(h, u),
-            t => TokenEquals(t, _bridgeToken));
+            t => TokenEquals(t, _bridgeToken),
+            async js => await EvalJsAsync(js));
 
         // The host object can throw ERROR_INVALID_STATE while the browser
         // side isn't ready yet, so registration retries on every navigation
@@ -284,6 +308,46 @@ public partial class ShellWebViewHandler
             };
         }
         catch (Exception e) { NoteInitError("popup", e); }
+        // Camera/mic pass-through (batch 1+2): page media requests reach
+        // the normal per-site gate instead of the WebView default.
+        // Deferral + background Guard, isolated like every other step.
+        try
+        {
+            core.PermissionRequested += (s, e) =>
+            {
+                try
+                {
+                    var kind = e.PermissionKind;
+                    string? op = kind == Microsoft.Web.WebView2.Core.CoreWebView2PermissionKind.Camera ? "use camera"
+                        : kind == Microsoft.Web.WebView2.Core.CoreWebView2PermissionKind.Microphone ? "use microphone"
+                        : null;
+                    if (op == null) return;
+                    var def = e.GetDeferral();
+                    var br = _bridge;
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            bool ok = br != null && await br.CheckMediaAsync(op);
+                            try
+                            {
+                                await MainThread.InvokeOnMainThreadAsync(() =>
+                                {
+                                    try { e.State = ok
+                                        ? Microsoft.Web.WebView2.Core.CoreWebView2PermissionState.Allow
+                                        : Microsoft.Web.WebView2.Core.CoreWebView2PermissionState.Deny; } catch { }
+                                });
+                            }
+                            catch { }
+                        }
+                        catch { }
+                        finally { try { def.Complete(); } catch { } }
+                    });
+                }
+                catch { }
+            };
+        }
+        catch (Exception e) { NoteInitError("media", e); }
         // Top-navigation policy (audit M3): the same tab travelling on
         // its own. Programmatic loads (profile open, retry, approved
         // same-tab) carry ExpectedTopUrl and pass silent; same-site and
@@ -330,7 +394,8 @@ public partial class ShellWebViewHandler
         catch (Exception e) { NoteInitError("topnav", e); }
         // Esc exits: the page's own Esc listener covers web focus; this
         // XAML-level fallback catches Esc when focus is on the shell
-        // chrome. (This SDK's CoreWebView2 exposes neither
+        // chrome. Key is remappable (Advanced settings, hd.exitKey).
+        // (This SDK's CoreWebView2 exposes neither
         // AcceleratorKeyPressed nor Controller, so no browser-level
         // hook — iframe-focus Esc stays a known gap, parked with the
         // document-created injection item.)
@@ -340,7 +405,7 @@ public partial class ShellWebViewHandler
             {
                 try
                 {
-                    if (e.Key == Windows.System.VirtualKey.Escape && (PickEscPressed?.Invoke() == true)) e.Handled = true;
+                    if (e.Key == ExitKey() && (PickEscPressed?.Invoke() == true)) e.Handled = true;
                 }
                 catch { }
             };

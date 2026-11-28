@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Offline — Home Deck</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #131418; color: #f2ede8;
+    font-family: system-ui, sans-serif; display: flex; align-items: center;
+    justify-content: center; text-align: center; }
+  .card { max-width: 320px; padding: 24px; }
+  h1 { font-size: 20px; margin: 0 0 8px; }
+  p { font-size: 14px; opacity: .75; margin: 0 0 16px; }
+  button { background: #c9a227; color: #131418; border: 0; border-radius: 10px;
+    padding: 10px 22px; font-size: 14px; font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>You&rsquo;re offline</h1>
+  <p>This page needs the network. Reconnect, then retry.</p>
+  <button onclick="location.reload()">Retry</button>
+</div>
+</body>
+</html>

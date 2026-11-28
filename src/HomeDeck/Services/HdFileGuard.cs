@@ -292,7 +292,8 @@ public static class HdFileGuard
     /// settings/sheet floods) and slow or expensive ops (radio held on,
     /// megabytes per call). Everything else rides the normal tier.</summary>
     static bool StrictOp(string op) => op is "send notifications"
-        or "scan nearby devices" or "write files" or "create folders" or "delete files";
+        or "scan nearby devices" or "write files" or "create folders" or "delete files"
+        or "fetch the web" or "read processes";
 
     static async Task<bool> PromptAsync(string who, string op, Action<Dictionary<string, FileGrant>>? remember, bool canPersist, bool degradeAlwaysToOnce, string? scope)
     {
@@ -471,6 +472,10 @@ public static class HdFileGuard
         public const string Notifications = "notifications";
         public const string Nearby = "nearby";
         public const string Device = "device";
+        public const string Fetch = "fetch";
+        public const string Secrets = "secrets";
+        public const string Processes = "processes";
+        public const string Media = "media";
         public static string? ForOp(string op) => op switch
         {
             "list files" or "read file info" or "read files" => FilesRead,
@@ -479,6 +484,10 @@ public static class HdFileGuard
             "read notifications" or "send notifications" => Notifications,
             "scan nearby devices" => Nearby,
             "read device info" or "use vibration" or "read brightness" or "set brightness" => Device,
+            "fetch the web" => Fetch,
+            "read secrets" or "write secrets" => Secrets,
+            "read processes" => Processes,
+            "use camera" or "use microphone" => Media,
             _ => null,
         };
         public static string Key(string siteKey, string perm) => siteKey + "||" + perm;
@@ -487,6 +496,7 @@ public static class HdFileGuard
         public static string Scope(string? perm) => perm switch
         {
             FilesRead or FilesEdit => " in your HomeDeck folder",
+            Fetch => " via the app's network",
             _ => "",
         };
         public static readonly (string Id, string Title, string Sub)[] All = new[]
@@ -497,6 +507,10 @@ public static class HdFileGuard
             (Notifications, "Notifications", "Read notifications, send notifications"),
             (Nearby, "Nearby devices", "Bluetooth and Wi-Fi scans"),
             (Device, "Device info", "Battery, network, device model"),
+            (Fetch, "Web fetch", "CORS-free fetch via the app"),
+            (Secrets, "Site secrets", "Per-site encrypted values"),
+            (Processes, "Processes & resources", "Running processes, RAM, CPU"),
+            (Media, "Camera & microphone", "Pass page media requests to the OS"),
         };
     }
 

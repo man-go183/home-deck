@@ -50,6 +50,14 @@ exists, capability lands later.
 | `getBrightness()` / `setBrightness(level)` | ✅ Android in-app window; Win WMI per-machine (fail-soft) |
 | `wifiScan()` | ✅ nearby networks (Win classic WLAN on exe, WinRT on MSIX) |
 | `bluetoothDevices(inquiry)` | ✅ classic devices, no identity needed (both Win builds) |
+| `fetchUrl(url)` | ✅ CORS-free fetch via the app (10 MB cap, Fetch group) |
+| `getStorage()` | ✅ app-drive space (Device group) |
+| `getMemory()` | ✅ RAM totals (Win; Android ActivityManager; Device group) |
+| `getCpu()` | ✅ overall CPU load (Win only; Device group) |
+| `listProcesses()` | ✅ top processes by RAM, names only (Win only; Processes group) |
+| `secureGet/secureSet/secureDelete(name[, value])` | ✅ per-site secrets (Win DPAPI file; Android SecureStorage; Secrets group) |
+| `printPage()` | ✅ OS print sheet, nothing persisted |
+| camera/mic | ✅ gated pass-through (Win PermissionRequested; Android WebChromeClient; Media group) |
 | `bleScan(seconds)` | ✅ LE name/RSSI scan-only (Android runtime perm; Win MSIX-only watcher) |
 | `getNotifications()` | ✅ read access (Android listener opt-in; Win UNL grant, MSIX-only) |
 | `notificationAccess()` / `openNotificationSettings()` | ✅ enabled-check + OS settings deep-link |
@@ -91,7 +99,6 @@ deliberately not in CI yet — add it when the app goes public.
 
 ## v1 explicitly out
 
-Snapshot-boot images, offline banner,
-tray/autostart, SecureStorage tokens, camera/mic bridge methods,
-avatar photo upload, icon/splash art (placeholder PNGs generated in-repo;
+Snapshot-boot images, tray icon, avatar photo upload,
+icon/splash art (placeholder PNGs generated in-repo;
 replace `Platforms/Windows/Assets/` + add `MauiIcon`/`MauiSplashScreen` items).

@@ -97,6 +97,15 @@
       shareText: (text, title) => irelay("shareText", text || "", title || ""),
       clipboardWrite: (text) => irelay("clipboardWrite", [pgHost(), text || ""]),
       clipboardRead: () => irelay("clipboardRead", [pgHost()]),
+      fetchUrl: (url) => irelay("fetchUrl", [pgHost(), url || ""]),
+      getStorage: () => irelay("getStorage", [pgHost()]),
+      getMemory: () => irelay("getMemory", [pgHost()]),
+      getCpu: () => irelay("getCpu", [pgHost()]),
+      listProcesses: () => irelay("listProcesses", [pgHost()]),
+      secureGet: (name) => irelay("secureGet", [pgHost(), name || ""]),
+      secureSet: (name, value) => irelay("secureSet", [pgHost(), name || "", value || ""]),
+      secureDelete: (name) => irelay("secureDelete", [pgHost(), name || ""]),
+      printPage: () => irelay("printPage", [pgHost()]),
       notify: (title, body) => irelay("notify", [pgHost(), title || "", body || ""])
     };
     window.dispatchEvent(new Event("homedeck:ready"));
@@ -269,6 +278,15 @@
     shareText: (text, title) => callAsync("shareText", text || "", title || ""),
     clipboardWrite: (text) => callAsync("clipboardWrite", pgHost(), text || ""),
     clipboardRead: () => callAsync("clipboardRead", pgHost()),
+    fetchUrl: (url) => callAsync("fetchUrl", pgHost(), url || ""),
+    getStorage: () => callAsync("getStorage", pgHost()),
+    getMemory: () => callAsync("getMemory", pgHost()),
+    getCpu: () => callAsync("getCpu", pgHost()),
+    listProcesses: () => callAsync("listProcesses", pgHost()),
+    secureGet: (name) => callAsync("secureGet", pgHost(), name || ""),
+    secureSet: (name, value) => callAsync("secureSet", pgHost(), name || "", value || ""),
+    secureDelete: (name) => callAsync("secureDelete", pgHost(), name || ""),
+    printPage: () => callAsync("printPage", pgHost()),
     notify: (title, body) => callAsync("notify", pgHost(), title || "", body || "")
   };
 
