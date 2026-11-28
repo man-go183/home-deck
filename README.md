@@ -8,13 +8,14 @@ iOS has no sideload story — out of scope for v1.
 
 ## Repo layout
 
-- `src/HomeDeck/` — the MAUI project (`net8.0-android`, `net8.0-windows10.0.19041.0`).
-  - `Models/` — `Profile` (`id, name, url, colorHex, adBlock`).
-  - `Services/` — `ProfileStore` (Preferences-backed), `AdBlockService` (filter lists + matcher), `DeviceBridge` (JSON answers for the JS bridge).
+- `src/HomeDeck/` — the MAUI project (`net10.0-android`, `net10.0-windows10.0.19041.0`).
+  - `Models/` — `Profile` (`id, name, url, colorHex, adBlock`) + `PickerRule`/lists.
+  - `Services/` — `ProfileStore` (Preferences-backed), `AdBlockService` (filter lists + matcher, Rust engine when built), `DeviceBridge` (JSON answers for the JS bridge), `HdFileGuard` (per-site grants + rate control), `AppInventory` (native app list + picked running flags), `AutoStart` (launch-at-login).
   - `Controls/` — `ShellWebView` (profile-bound WebView).
   - `Handlers/` — shared partial; real behavior in `Platforms/Android|Windows/`.
-  - `Views/` — `LauncherPage` (profile grid, ask-every-time, help), `BrowserPage` (shell bar, pill + switcher dropdown, per-profile blocker toggle, splash).
+  - `Views/` — `LauncherPage` (profile grid, ask-every-time, help), `BrowserPage` (shell bar, pill + switcher dropdown, per-profile blocker toggle, splash, Advanced panel), `AppPickPage` (native multi-select sheet).
   - `Web/shell.js` — the `window.HomeDeck` contract (`hd/1`), injected into every page.
+  - `Web/offline.html` — bundled offline fallback page.
   - `profiles.default.json` — first-run seed (this homepage).
 - `.github/workflows/` — `android.yml`, `windows.yml`. **Manual only** (`workflow_dispatch`): nothing builds on push.
 
@@ -28,8 +29,7 @@ gold shield badge (bottom-right of avatar, filled + dark outline) while the open
 profile blocks, dropdown (other profiles → Manage → separator → blocker toggle),
 launch splash, help dialog.
 
-Deviations from the mockup (v1 scope): avatars are color + initial (no photo
-upload / gradients yet); the launcher "?" is a text dialog; no snapshot-boot
+Deviations from the mockup (v1 scope): the launcher "?" is a text dialog; no snapshot-boot
 (WebView HTTP cache + instant last-profile reopen instead).
 
 ## The JS bridge (hd/1)
@@ -62,9 +62,14 @@ exists, capability lands later.
 | `getNotifications()` | ✅ read access (Android listener opt-in; Win UNL grant, MSIX-only) |
 | `notificationAccess()` / `openNotificationSettings()` | ✅ enabled-check + OS settings deep-link |
 | `openWifiSettings()` / `openBluetoothSettings()` | ✅ OS settings deep-link (the app cannot flip radios itself) |
-| `fileRoot()` | ✅ current HomeDeck folder (fixed default under Documents, created on first run) |
+| `fileRoot()` | ✅ current HomeDeck folder (AppData default, created on first run) |
 | `listDir(path?)` / `fileInfo(path)` / `readFile(path)` | ✅ scoped to picked folder + per-site native allow/deny popup (8 MB cap) |
 | `writeFile(path, base64)` / `mkdir(path)` / `deleteFile(path)` | ✅ same scope + popup; delete is files + empty dirs only |
+| `pickApps()` / `openApp(id)` / `pickedApps()` | ✅ native multi-select sheet; site learns picked IDs only; launch unpicked = denied; running flags on Windows |
+| popups / cross-site nav | ✅ ask every time (cancel / same tab / new window); `javascript:`/`data:`/custom schemes blocked; transient pages, Back pops |
+| trust | ✅ top-frame-only bridge + per-navigation token + subframe relay (browser-stamped origin is the grant identity); file slots keyed `file|path` + SHA-256 page-hash binding |
+| rate control | ✅ strict tier (spawns, scans, writes, fetch: 8/60s + 3s gap) + normal tier (reads: 30/10s); over-limit = `rate-limited`, no prompt |
+| app settings | ✅ launch-at-login toggle + remappable picker-exit key (Advanced → SYSTEM, Windows); offline fallback page when network is off at open |
 
 Location was dropped (2026-11-24): no GPS on any build.
 
@@ -78,17 +83,18 @@ Enforcement is per-profile (`profile.adBlock`), at the request layer:
 Android `ShouldInterceptRequest`, Windows WebView2 `WebResourceRequested`.
 Matches return an empty 403; matcher errors fail open (page never breaks).
 
-The v1 matcher (`AdBlockService.cs`) is C# covering the ABP subset those lists
-rely on (`||domain^`, `|prefix`, `*`, `@@` exceptions, `$third-party`,
+The matcher is C# covering the ABP subset those lists rely on
+(`||domain^`, `|prefix`, `*`, `@@` exceptions, `$third-party`,
 `$domain=`, resource types). Cosmetic rules are accepted and ignored.
-**Upgrade path:** implement `IFilterEngine` with `adblock-rust` compiled as a
-cdylib per ABI and DllImport it — no other file changes.
+Brave's `adblock-rust` ships when CI builds it (`hdblock` next to the exe
+/ in the APK lib dirs) and `RustFilterEngine` takes over; without the
+native file the build still works with the C# matcher.
 
 ## Build
 
-Local (needs .NET 8 SDK + MAUI workloads):
-`dotnet build src/HomeDeck -f net8.0-android` /
-`dotnet publish src/HomeDeck -f net8.0-windows10.0.19041.0 -c Release -p:WindowsPackageType=None`
+Local (needs .NET 10 SDK + MAUI workloads):
+`dotnet build src/HomeDeck -f net10.0-android` /
+`dotnet publish src/HomeDeck -f net10.0-windows10.0.19041.0 -c Release -p:WindowsPackageType=None`
 
 CI: Actions tab → run `android-apk` (Debug = installable, signed with debug key;
 use Release + your own keystore for anything public) or `windows-exe`
