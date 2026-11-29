@@ -76,6 +76,10 @@ Location was dropped (2026-11-24): no GPS on any build.
 
 `homedeck:ready` fires on `window` after injection.
 
+Full page-side manual — calling convention, identity/prompts/grant
+management, every permission group with exact methods, params, and
+response shapes: [`src/docs/bridge.md`](src/docs/bridge.md).
+
 ## Ad blocking (Brave-style)
 
 Same lists Brave uses — EasyList, EasyPrivacy, Brave Unbreak — downloaded on
