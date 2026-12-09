@@ -148,7 +148,7 @@ public partial class BrowserPage : ContentPage
     partial void SetupCustomTitleBar();
     partial void ResetTitleBar();
 #if WINDOWS
-    partial Task<string?> PickRootFolderAsync();
+    private partial Task<string?> PickRootFolderAsync();
 #endif
 
     public void BindProfile(Profile p)

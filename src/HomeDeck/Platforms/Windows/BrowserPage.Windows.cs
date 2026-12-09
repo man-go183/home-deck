@@ -226,7 +226,7 @@ public partial class BrowserPage
     /// <summary>OS folder picker for the storage-root move (Windows-only
     /// setting). HWND-parented so the dialog modals over the app, not the
     /// taskbar. Returns the picked path or null. Never throws.</summary>
-    async partial Task<string?> PickRootFolderAsync()
+    private partial async Task<string?> PickRootFolderAsync()
     {
         try
         {
