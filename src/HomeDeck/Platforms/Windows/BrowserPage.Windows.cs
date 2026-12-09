@@ -158,7 +158,7 @@ public partial class BrowserPage
             var path = new Microsoft.Maui.Controls.Shapes.Path
             {
                 Data = (Microsoft.Maui.Controls.Shapes.Geometry)new Microsoft.Maui.Controls.Shapes.PathGeometryConverter().ConvertFromInvariantString("M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"),
-                Stroke = new SolidColorBrush((Color)Application.Current!.Resources["HdDim"]),
+                Stroke = new SolidColorBrush((Color)Microsoft.Maui.Controls.Application.Current!.Resources["HdDim"]),
                 StrokeThickness = 1.8,
                 StrokeLineCap = Microsoft.Maui.Controls.Shapes.PenLineCap.Round,
                 StrokeLineJoin = Microsoft.Maui.Controls.Shapes.PenLineJoin.Round,
