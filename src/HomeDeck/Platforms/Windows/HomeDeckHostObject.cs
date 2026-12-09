@@ -851,13 +851,16 @@ public class HomeDeckHostObject
     /// chrome, not a site capability. Reports whether fullscreen was
     /// active. Never throws.</summary>
     public void exitFullscreen(string id, string? tok, string? host)
-        => Task.Run(() =>
+        => Task.Run(async () =>
         {
             try
             {
                 if (BadToken(tok)) { DenyToken(id); return; }
+                // The presenter is UI-thread-affine: invoking straight off
+                // the pool throws RPC_E_WRONG_THREAD and reads as
+                // "not-fullscreen". Marshal like the other UI calls.
                 bool exited = false;
-                try { exited = _exitFullscreen?.Invoke() == true; } catch { }
+                try { exited = await Microsoft.Maui.ApplicationModel.MainThread.InvokeOnMainThreadAsync(() => { try { return _exitFullscreen?.Invoke() == true; } catch { return false; } }); } catch { }
                 _post(JsonPair(id, exited ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"not-fullscreen\"}"));
             }
             catch (Exception e) { _post(JsonPair(id, "{\"ok\":false,\"error\":" + Q(e.Message) + "}")); }
