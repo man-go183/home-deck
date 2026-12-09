@@ -223,7 +223,8 @@ public partial class ShellWebViewHandler
             (h, u) => AppPickSheet == null ? Task.FromResult("{\"ok\":false,\"error\":\"no-sheet\"}") : AppPickSheet(h, u),
             t => TokenEquals(t, _bridgeToken),
             async js => await EvalJsAsync(js),
-            (h, u, th) => FilePickSheet == null ? Task.FromResult("{\"ok\":false,\"error\":\"no-sheet\"}") : FilePickSheet(h, u, th));
+            (h, u, th) => FilePickSheet == null ? Task.FromResult("{\"ok\":false,\"error\":\"no-sheet\"}") : FilePickSheet(h, u, th),
+            () => ExitFullscreen?.Invoke() == true);
 
         // The host object can throw ERROR_INVALID_STATE while the browser
         // side isn't ready yet, so registration retries on every navigation
@@ -397,6 +398,10 @@ public partial class ShellWebViewHandler
             {
                 try
                 {
+                    // Hard Escape exits native fullscreen first (platform
+                    // convention, independent of the remappable picker key);
+                    // the page's own Esc listener covers web focus.
+                    if (e.Key == Windows.System.VirtualKey.Escape && (FullscreenEscPressed?.Invoke() == true)) { e.Handled = true; return; }
                     if (e.Key == ExitKey() && (PickEscPressed?.Invoke() == true)) e.Handled = true;
                 }
                 catch { }

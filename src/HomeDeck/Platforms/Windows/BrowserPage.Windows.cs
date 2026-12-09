@@ -2,6 +2,7 @@
 using Microsoft.Maui.Controls;
 using Microsoft.Maui.Graphics;
 using Microsoft.Maui.Platform;
+using Microsoft.Maui.Storage;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Windows.Graphics;
@@ -20,6 +21,8 @@ public partial class BrowserPage
 {
     MauiWinUIWindow? _win;
     Microsoft.Maui.Controls.TitleBar? _winBar;
+    bool _fullscreen;
+    Grid? _fsBtn;
 
     partial void SetupCustomTitleBar()
     {
@@ -63,13 +66,17 @@ public partial class BrowserPage
                 Pill.HorizontalOptions = LayoutOptions.Start;
                 BackBtn.BorderWidth = 0;
                 BackBtn.BackgroundColor = Colors.Transparent;
+                _fsBtn = FullscreenBox();
+                _fsBtn.GestureRecognizers.Add(new TapGestureRecognizer { Command = new Command(ToggleFullscreen) });
                 // Collapse the now-empty in-page row so no dead band sits
                 // under the caption (the real bar lives in the title zone).
                 if (TitleBar.Parent is Grid outer && outer.RowDefinitions.Count > 0)
                     outer.RowDefinitions[0].Height = Microsoft.Maui.GridLength.Auto;
                 // TitleBar only takes a single Content view (no LeadingView /
                 // TrailingView in this SDK), so wrap back + pill + reload +
-                // spacer in a 4-column grid that mirrors the in-page layout.
+                // fullscreen + spacer in a 5-column grid that mirrors the
+                // in-page layout. The fullscreen box sits immediately left
+                // of the OS min/max/close reserve: [fs][min][max][close].
                 var spacer = new BoxView
                 {
                     WidthRequest = 140,
@@ -82,17 +89,20 @@ public partial class BrowserPage
                         new ColumnDefinition { Width = new Microsoft.Maui.GridLength(40) },
                         new ColumnDefinition { Width = Microsoft.Maui.GridLength.Auto },
                         new ColumnDefinition { Width = new Microsoft.Maui.GridLength(40) },
+                        new ColumnDefinition { Width = new Microsoft.Maui.GridLength(40) },
                         new ColumnDefinition { Width = Microsoft.Maui.GridLength.Star },
                     },
                 };
                 barGrid.Children.Add(BackBtn);
                 barGrid.Children.Add(Pill);
                 barGrid.Children.Add(ReloadBtn);
+                barGrid.Children.Add(_fsBtn);
                 barGrid.Children.Add(spacer);
                 Grid.SetColumn(BackBtn, 0);
                 Grid.SetColumn(Pill, 1);
                 Grid.SetColumn(ReloadBtn, 2);
-                Grid.SetColumn(spacer, 3);
+                Grid.SetColumn(_fsBtn, 3);
+                Grid.SetColumn(spacer, 4);
                 _winBar = new Microsoft.Maui.Controls.TitleBar
                 {
                     HeightRequest = 40,
@@ -109,6 +119,19 @@ public partial class BrowserPage
     {
         try
         {
+            // Leaving the page drops fullscreen (the caption button lives
+            // on this page's bar; a fullscreen launcher would strand the
+            // user with no visible exit). The bar grid + button view
+            // persist on _winBar and are reattached on next ensure.
+            try
+            {
+                if (_fullscreen && _win != null)
+                {
+                    _win.AppWindow.SetPresenter(AppWindowPresenterKind.Default);
+                    _fullscreen = false;
+                }
+            }
+            catch { _fullscreen = false; }
             if (_win != null)
             {
                 _win.SizeChanged -= OnWinSizeChanged;
@@ -122,6 +145,101 @@ public partial class BrowserPage
                 Window.TitleBar = new Microsoft.Maui.Controls.TitleBar();
         }
         catch { }
+    }
+
+    /// <summary>Fullscreen caption box (Windows-only batch): a 40px icon
+    /// box mirroring the reload icon's look, sitting immediately left of
+    /// the OS min/max/close reserve. Excluded from the drag rects with
+    /// the reload box. Never throws.</summary>
+    static Grid FullscreenBox()
+    {
+        try
+        {
+            var path = new Microsoft.Maui.Controls.Shapes.Path
+            {
+                Data = (Microsoft.Maui.Controls.Shapes.Geometry)new Microsoft.Maui.Controls.Shapes.PathGeometryConverter().ConvertFromInvariantString("M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"),
+                Stroke = new SolidColorBrush((Color)Application.Current!.Resources["HdDim"]),
+                StrokeThickness = 1.8,
+                StrokeLineCap = Microsoft.Maui.Controls.Shapes.PenLineCap.Round,
+                StrokeLineJoin = Microsoft.Maui.Controls.Shapes.PenLineJoin.Round,
+                Fill = new SolidColorBrush(Colors.Transparent),
+                Aspect = Stretch.Uniform,
+                WidthRequest = 16,
+                HeightRequest = 16,
+                HorizontalOptions = LayoutOptions.Center,
+                VerticalOptions = LayoutOptions.Center,
+            };
+            return new Grid
+            {
+                WidthRequest = 40,
+                VerticalOptions = LayoutOptions.FillAndExpand,
+                HorizontalOptions = LayoutOptions.Center,
+                Children = { path },
+            };
+        }
+        catch { return new Grid { WidthRequest = 40 }; }
+    }
+
+    /// <summary>Enter/exit true fullscreen (taskbar + caption gone — not
+    /// maximize). Re-flag the page on every transition: a navigation wipes
+    /// JS state, and the page's Esc listener needs window.__hdFs to offer
+    /// the web-focus exit path. Never throws.</summary>
+    void ToggleFullscreen()
+    {
+        try
+        {
+            if (_win == null) return;
+            _fullscreen = !_fullscreen;
+            try { _win.AppWindow.SetPresenter(_fullscreen ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Default); }
+            catch { _fullscreen = !_fullscreen; return; }
+            SyncFsFlag();
+            if (_fullscreen && Preferences.Get("hd.fsHint", true))
+            {
+                Preferences.Set("hd.fsHint", false);
+                _ = DisplayAlert("Fullscreen", "Press Esc to exit fullscreen.", "OK");
+            }
+        }
+        catch { }
+    }
+
+    /// <summary>Exit fullscreen if active (bridge method + chrome Esc
+    /// share this). Reports whether it did. Never throws.</summary>
+    bool ExitFullscreenIfActive()
+    {
+        try
+        {
+            if (!_fullscreen || _win == null) return false;
+            ToggleFullscreen();
+            return _fullscreen == false;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>Re-assert the page's fullscreen flag (call after each
+    /// navigation while fullscreen — new documents start undefined).
+    /// Never throws.</summary>
+    void SyncFsFlag()
+    {
+        try { _ = Web.EvaluateJavaScriptAsync("window.__hdFs=" + (_fullscreen ? "true" : "false")); } catch { }
+    }
+
+    /// <summary>OS folder picker for the storage-root move (Windows-only
+    /// setting). HWND-parented so the dialog modals over the app, not the
+    /// taskbar. Returns the picked path or null. Never throws.</summary>
+    async partial Task<string?> PickRootFolderAsync()
+    {
+        try
+        {
+            var picker = new Windows.Storage.Pickers.FolderPicker();
+            picker.FileTypeFilter.Add("*");
+            picker.SuggestedStartLocation = Windows.Storage.Pickers.PickerLocationId.ComputerFolder;
+            var hwnd = _win != null ? _win.WindowHandle : System.IntPtr.Zero;
+            if (hwnd == System.IntPtr.Zero) return null;
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
+            var folder = await picker.PickSingleFolderAsync();
+            return folder?.Path;
+        }
+        catch { return null; }
     }
 
     void OnWinSizeChanged(object sender, Microsoft.UI.Xaml.WindowSizeChangedEventArgs e)
@@ -142,6 +260,7 @@ public partial class BrowserPage
             var back = ToPx(BackBtn, content, scale);
             var pill = ToPx(Pill, content, scale);
             var reload = ToPx(ReloadBtn, content, scale);
+            var fs = _fsBtn != null ? ToPx(_fsBtn, content, scale) : new Windows.Foundation.Rect();
 
             // Right-side reserve for the OS caption buttons (~3x46 logical px).
             double reserve = 140 * scale;
@@ -153,8 +272,18 @@ public partial class BrowserPage
                 pill.X - (back.X + back.Width), bar.Height);
             AddRect(rects, pill.X + pill.Width, bar.Y,
                 reload.X - (pill.X + pill.Width), bar.Height);
-            AddRect(rects, reload.X + reload.Width, bar.Y,
-                reserveX - (reload.X + reload.Width), bar.Height);
+            if (fs.Width > 0)
+            {
+                AddRect(rects, reload.X + reload.Width, bar.Y,
+                    fs.X - (reload.X + reload.Width), bar.Height);
+                AddRect(rects, fs.X + fs.Width, bar.Y,
+                    reserveX - (fs.X + fs.Width), bar.Height);
+            }
+            else
+            {
+                AddRect(rects, reload.X + reload.Width, bar.Y,
+                    reserveX - (reload.X + reload.Width), bar.Height);
+            }
             _win.AppWindow.TitleBar.SetDragRectangles(rects.ToArray());
         }
         catch { /* window stays usable, just not draggable by the bar */ }

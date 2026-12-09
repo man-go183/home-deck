@@ -108,7 +108,8 @@
       secureSet: (name, value) => irelay("secureSet", [pgHost(), name || "", value || ""]),
       secureDelete: (name) => irelay("secureDelete", [pgHost(), name || ""]),
       printPage: () => irelay("printPage", [pgHost()]),
-      notify: (title, body) => irelay("notify", [pgHost(), title || "", body || ""])
+      notify: (title, body) => irelay("notify", [pgHost(), title || "", body || ""]),
+      exitFullscreen: () => irelay("exitFullscreen", [pgHost()])
     };
     window.dispatchEvent(new Event("homedeck:ready"));
     return;
@@ -326,10 +327,28 @@
     secureSet: (name, value) => callAsync("secureSet", pgHost(), name || "", value || ""),
     secureDelete: (name) => callAsync("secureDelete", pgHost(), name || ""),
     printPage: () => callAsync("printPage", pgHost()),
-    notify: (title, body) => callAsync("notify", pgHost(), title || "", body || "")
+    notify: (title, body) => callAsync("notify", pgHost(), title || "", body || ""),
+    exitFullscreen: () => callAsync("exitFullscreen", pgHost())
   };
 
   window.dispatchEvent(new Event("homedeck:ready"));
+
+  // Native fullscreen exit with web focus (Windows caption-button batch):
+  // the caption is hidden while fullscreen, so the button and the XAML
+  // Esc path can't fire — the page's own Esc covers it. Top frame only
+  // (this whole section runs top-side). Skipped while an element (e.g.
+  // video) is fullscreen so that exits first; iframe Esc stays a known
+  // gap, same as the picker path.
+  try {
+    document.addEventListener("keydown", function (e) {
+      try {
+        if (!e || e.key !== "Escape" || !window.__hdFs) return;
+        if (document.fullscreenElement) return;
+        var t = window.HomeDeck && window.HomeDeck.exitFullscreen;
+        if (typeof t === "function") { try { t(); } catch (e2) {} }
+      } catch (e3) {}
+    }, true);
+  } catch (e4) {}
 
   // Relay for subframes (audit relay): the iframe client above posts
   // here. isTrusted + a real source window are required — page script

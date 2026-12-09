@@ -20,6 +20,7 @@ public class HomeDeckHostObject
     readonly Func<string?, bool>? _tokenOk;
     readonly Func<string, Task<string>>? _evalJs;
     readonly Func<string?, string?, string?, Task<string>>? _filePickSheet;
+    readonly Func<bool>? _exitFullscreen;
 
     /// <summary>Relay identity (audit relay): while set, Guard/SiteKey
     /// use this browser-stamped frame origin instead of any page-supplied
@@ -29,7 +30,7 @@ public class HomeDeckHostObject
     /// concurrent relayed calls isolated. Never throws.</summary>
     readonly System.Threading.AsyncLocal<string?> _relayHost = new();
 
-    public HomeDeckHostObject(Action<string> post, AdBlockService? ads, Action? onCancel = null, Func<string?>? sourceProvider = null, Func<string?, string?, Task<string>>? appPickSheet = null, Func<string?, bool>? tokenOk = null, Func<string, Task<string>>? evalJs = null, Func<string?, string?, string?, Task<string>>? filePickSheet = null) { _post = post; _ads = ads; _onCancel = onCancel ?? (() => { }); _source = sourceProvider; _appPickSheet = appPickSheet; _tokenOk = tokenOk; _evalJs = evalJs; _filePickSheet = filePickSheet; }
+    public HomeDeckHostObject(Action<string> post, AdBlockService? ads, Action? onCancel = null, Func<string?>? sourceProvider = null, Func<string?, string?, Task<string>>? appPickSheet = null, Func<string?, bool>? tokenOk = null, Func<string, Task<string>>? evalJs = null, Func<string?, string?, string?, Task<string>>? filePickSheet = null, Func<bool>? exitFullscreen = null) { _post = post; _ads = ads; _onCancel = onCancel ?? (() => { }); _source = sourceProvider; _appPickSheet = appPickSheet; _tokenOk = tokenOk; _evalJs = evalJs; _filePickSheet = filePickSheet; _exitFullscreen = exitFullscreen; }
 
     /// <summary>File gate with the native-observed caller URL: file://
     /// pages are keyed by their own page file (hash-bound), so a
@@ -843,6 +844,23 @@ public class HomeDeckHostObject
                 }
             }
             catch (Exception e) { _post(JsonPair(id, "{\"ok\":false,\"error\":\"" + e.Message + "\"}")); }
+        });
+
+    /// <summary>Exit native fullscreen (Windows caption-button batch):
+    /// token-gated like every capability call, but grant-free — window
+    /// chrome, not a site capability. Reports whether fullscreen was
+    /// active. Never throws.</summary>
+    public void exitFullscreen(string id, string? tok, string? host)
+        => Task.Run(() =>
+        {
+            try
+            {
+                if (BadToken(tok)) { DenyToken(id); return; }
+                bool exited = false;
+                try { exited = _exitFullscreen?.Invoke() == true; } catch { }
+                _post(JsonPair(id, exited ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"not-fullscreen\"}"));
+            }
+            catch (Exception e) { _post(JsonPair(id, "{\"ok\":false,\"error\":" + Q(e.Message) + "}")); }
         });
 
     /// <summary>Subframe relay (audit relay): invoked ONLY by the top

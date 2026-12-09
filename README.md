@@ -58,6 +58,7 @@ exists, capability lands later.
 | `listProcesses()` | ✅ top processes by RAM, names only (Win only; Processes group) |
 | `secureGet/secureSet/secureDelete(name[, value])` | ✅ per-site secrets (Win DPAPI file; Android SecureStorage; Secrets group) |
 | `printPage()` | ✅ OS print sheet, nothing persisted |
+| `exitFullscreen()` | ✅ exits native fullscreen (Windows caption button; grant-free, token-gated) |
 | camera/mic | ✅ gated pass-through (Win PermissionRequested; Android WebChromeClient; Media group) |
 | `bleScan(seconds)` | ✅ LE name/RSSI scan-only (Android runtime perm; Win MSIX-only watcher) |
 | `getNotifications()` | ✅ read access (Android listener opt-in; Win UNL grant, MSIX-only) |
@@ -70,7 +71,7 @@ exists, capability lands later.
 | popups / cross-site nav | ✅ ask every time (cancel / same tab / new window); `javascript:`/`data:`/custom schemes blocked; transient pages, Back pops |
 | trust | ✅ top-frame-only bridge + per-navigation token + subframe relay (browser-stamped origin is the grant identity); file slots keyed `file|path` + SHA-256 page-hash binding |
 | rate control | ✅ strict tier (spawns, scans, writes, data fetch: 8/60s + 3s gap) + normal tier (reads + media chunks: 30/10s); over-limit = `rate-limited`, no prompt |
-| app settings | ✅ launch-at-login toggle + remappable picker-exit key (Advanced → SYSTEM, Windows); offline fallback page when network is off at open |
+| app settings | ✅ launch-at-login toggle + remappable picker-exit key (Advanced → SYSTEM, Windows); fullscreen caption button (Windows); movable storage folder (Advanced → STORAGE, Windows); offline fallback page when network is off at open |
 
 Location was dropped (2026-11-24): no GPS on any build.
 

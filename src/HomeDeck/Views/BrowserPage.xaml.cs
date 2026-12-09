@@ -66,6 +66,8 @@ public partial class BrowserPage : ContentPage
 #if WINDOWS
                 // Windows-only: other platforms' handler partial has no key path.
                 hh.PickEscPressed = OnPickEsc;
+                hh.ExitFullscreen = ExitFullscreenIfActive;
+                hh.FullscreenEscPressed = ExitFullscreenIfActive;
 #endif
                 hh.CountsChanged = OnCountsChanged;
                 hh.PickCancelRequested = () => CancelPickMode();
@@ -96,6 +98,9 @@ public partial class BrowserPage : ContentPage
                 Splash.Opacity = 1;
             }
             catch { Splash.IsVisible = false; }
+#if WINDOWS
+            try { SyncFsFlag(); } catch { }
+#endif
         };
     }
 
@@ -142,6 +147,9 @@ public partial class BrowserPage : ContentPage
     // platforms these declarations vanish at compile time (no-op).
     partial void SetupCustomTitleBar();
     partial void ResetTitleBar();
+#if WINDOWS
+    partial Task<string?> PickRootFolderAsync();
+#endif
 
     public void BindProfile(Profile p)
     {
@@ -1122,6 +1130,48 @@ public partial class BrowserPage : ContentPage
         keyEntry.Completed += (_, _) => CommitKey();
         keyEntry.Unfocused += (_, _) => CommitKey();
         AdsPanelBody.Children.Add(keyEntry);
+
+        // ---------- STORAGE (Windows-only: user-chosen root) ----------
+        AddSection("STORAGE", dim);
+        bool rootMissing = false;
+        string rootShown = "";
+        try { rootMissing = HdFileGuard.RootMissing; rootShown = HdFileGuard.Root; } catch { }
+        if (rootShown.Length > 52) rootShown = rootShown.Substring(0, 24) + "\u2026" + rootShown.Substring(rootShown.Length - 26);
+        AdsPanelBody.Children.Add(new Label
+        {
+            Text = rootMissing ? "Storage folder missing \u2014 re-choose" : rootShown,
+            FontSize = 12,
+            TextColor = rootMissing ? Color.FromArgb("#E14B32") : Colors.White,
+            Padding = new Thickness(10, 2, 10, 0),
+        });
+        var moveBtn = new Button
+        {
+            Text = "Move storage folder\u2026",
+            FontSize = 13,
+            CornerRadius = 8,
+            Padding = new Thickness(14, 7),
+            BackgroundColor = Colors.Transparent,
+            TextColor = dim,
+            BorderWidth = 1,
+            BorderColor = dim,
+            Margin = new Thickness(10, 6, 10, 0),
+        };
+        moveBtn.Clicked += async (_, _) => await MoveRootAsync();
+        AdsPanelBody.Children.Add(moveBtn);
+        var resetBtn = new Button
+        {
+            Text = "Reset to default",
+            FontSize = 13,
+            CornerRadius = 8,
+            Padding = new Thickness(14, 7),
+            BackgroundColor = Colors.Transparent,
+            TextColor = dim,
+            BorderWidth = 1,
+            BorderColor = dim,
+            Margin = new Thickness(10, 6, 10, 0),
+        };
+        resetBtn.Clicked += async (_, _) => await ResetRootAsync();
+        AdsPanelBody.Children.Add(resetBtn);
 #endif
 
         // ---------- BRIDGE ----------
@@ -1169,6 +1219,41 @@ public partial class BrowserPage : ContentPage
         done.Clicked += (_, _) => CloseAdsPanel();
         AdsPanelBody.Children.Add(done);
     }
+
+#if WINDOWS
+    /// <summary>Storage-root move (Windows-only setting): OS folder
+    /// picker, then HdFileGuard validates + moves + re-binds. One
+    /// re-prompt round for file pages follows by design. Never throws.</summary>
+    async Task MoveRootAsync()
+    {
+        string? picked = null;
+        try { picked = await PickRootFolderAsync(); } catch { }
+        if (string.IsNullOrWhiteSpace(picked)) return;
+        string err = "";
+        bool ok = false;
+        try { ok = HdFileGuard.TryRelocateRoot(picked, out err); } catch (Exception e) { err = e.Message; ok = false; }
+        try { await DisplayAlert("Storage folder", ok ? "Moved. File pages will ask once more the next time they open." : ("Couldn't move: " + err), "OK"); } catch { }
+        RebuildAdsPanel();
+    }
+
+    /// <summary>Storage-root reset (Windows-only): back to the
+    /// app-private default via the same validated move path.
+    /// Never throws.</summary>
+    async Task ResetRootAsync()
+    {
+        string err = "";
+        bool ok = false;
+        try
+        {
+            var d = System.IO.Path.Combine(FileSystem.AppDataDirectory, "HomeDeck");
+            try { System.IO.Directory.CreateDirectory(d); } catch (Exception e) { err = e.Message; }
+            if (err.Length == 0) ok = HdFileGuard.TryRelocateRoot(d, out err);
+        }
+        catch (Exception e) { err = e.Message; ok = false; }
+        try { await DisplayAlert("Storage folder", ok ? "Back to default. File pages will ask once more the next time they open." : ("Couldn't reset: " + err), "OK"); } catch { }
+        RebuildAdsPanel();
+    }
+#endif
 
     void AddSection(string text, Color dim)
     {

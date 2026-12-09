@@ -186,6 +186,7 @@ declare `CAMERA` + `RECORD_AUDIO`.
 | Call | Notes |
 |---|---|
 | `printPage()` | Runs `window.print()` in the page; the OS print dialog is the consent. Strict tier. |
+| `exitFullscreen()` | Exits native fullscreen (Windows caption button). Grant-free, token-gated; `{ok:true}` or `{ok:false, error:"not-fullscreen"}`. |
 | `shareText(text, title)` | OS share sheet. Strict tier, no site prompt. |
 | `openWifiSettings()` / `openBluetoothSettings()` | Open the OS settings pages (the app cannot flip radios itself). No site prompt. |
 

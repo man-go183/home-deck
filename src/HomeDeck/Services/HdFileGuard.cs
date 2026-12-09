@@ -58,6 +58,97 @@ public static class HdFileGuard
         catch { return false; }
     }
 
+    /// <summary>True when the stored root no longer exists (unplugged
+    /// drive, deleted folder). File ops already fail closed; the UI
+    /// banners this with a re-choose action. Never throws.</summary>
+    public static bool RootMissing
+    {
+        get { try { return !Directory.Exists(Root); } catch { return true; } }
+    }
+
+    /// <summary>Forget the custom root; the next Root read re-derives the
+    /// app-private default. Never throws.</summary>
+    public static string ResetRoot()
+    {
+        try { Preferences.Remove(RootKey); } catch { }
+        return Root;
+    }
+
+    /// <summary>Move the scoped root to a user-chosen folder (Windows
+    /// setting). Accepts an empty folder, a new folder, or a previous
+    /// HomeDeck root (merge). Refuses system locations, drive roots and
+    /// non-empty foreign folders. Contents move with it; path-keyed
+    /// file grants are purged (slot page paths change, so file pages
+    /// re-prompt once — https grants are untouched). Never throws.</summary>
+    public static bool TryRelocateRoot(string? dest, out string error)
+    {
+        error = "";
+        try
+        {
+            if (string.IsNullOrWhiteSpace(dest)) { error = "pick a folder first"; return false; }
+            var cur = Path.GetFullPath(Root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var want = Path.GetFullPath(dest.Trim()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (want.Equals(cur, StringComparison.OrdinalIgnoreCase)) { error = "that's already the storage folder"; return false; }
+            if (!Directory.Exists(want)) { error = "folder doesn't exist"; return false; }
+            if (want.Length <= 3) { error = "pick a folder, not a drive"; return false; }
+            foreach (var s in new[] { Environment.SpecialFolder.Windows, Environment.SpecialFolder.System, Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86 })
+            {
+                var p = "";
+                try { p = Environment.GetFolderPath(s); } catch { }
+                if (p.Length > 0 && want.Equals(p.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)) { error = "that system folder is off limits"; return false; }
+            }
+            bool empty = true;
+            try { empty = !Directory.EnumerateFileSystemEntries(want).Any(); }
+            catch (Exception e) { error = "can't read that folder (" + e.GetType().Name + ")"; return false; }
+            bool ours = false;
+            try { ours = Directory.Exists(Path.Combine(want, "homepages")); } catch { }
+            if (!empty && !ours) { error = "folder isn't empty — pick an empty one"; return false; }
+            try { CopyTree(cur, want); }
+            catch (Exception e) { error = "copy failed (" + e.Message + ")"; return false; }
+            try
+            {
+                foreach (var e in Directory.EnumerateFileSystemEntries(cur))
+                {
+                    var name = Path.GetFileName(e);
+                    if (string.IsNullOrEmpty(name)
+                        || (!File.Exists(Path.Combine(want, name)) && !Directory.Exists(Path.Combine(want, name))))
+                    { error = "verify failed"; return false; }
+                }
+            }
+            catch { error = "verify failed"; return false; }
+            PurgeFileGrants();
+            Preferences.Set(RootKey, want);
+            try { if (Directory.Exists(cur)) Directory.Delete(cur, true); } catch { }
+            return true;
+        }
+        catch (Exception e) { error = e.Message; return false; }
+    }
+
+    static void CopyTree(string src, string dst)
+    {
+        Directory.CreateDirectory(dst);
+        foreach (var f in Directory.GetFiles(src))
+            File.Copy(f, Path.Combine(dst, Path.GetFileName(f)), true);
+        foreach (var d in Directory.GetDirectories(src))
+            CopyTree(d, Path.Combine(dst, Path.GetFileName(d)));
+    }
+
+    /// <summary>Drop path-keyed file grants (slot page paths change on a
+    /// root move, so the stale keys could never match again). https
+    /// grants are untouched. Never throws.</summary>
+    static void PurgeFileGrants()
+    {
+        try
+        {
+            var g = LoadGrants();
+            var dead = g.Keys.Where(k => k.StartsWith("file|", StringComparison.Ordinal)).ToList();
+            if (dead.Count == 0) return;
+            foreach (var k in dead) g.Remove(k);
+            Preferences.Set(GrantsKey, System.Text.Json.JsonSerializer.Serialize(g, Json));
+        }
+        catch { }
+    }
+
     /// <summary>True when path resolves inside Root (canonical, no escape).
     /// Never throws.</summary>
     public static bool IsUnderRoot(string? path, out string full)

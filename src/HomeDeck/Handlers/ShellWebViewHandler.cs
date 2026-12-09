@@ -147,6 +147,17 @@ public partial class ShellWebViewHandler : WebViewHandler
     /// error/cancelled object. Wired by the page.</summary>
     public Func<string?, string?, string?, Task<string>>? FilePickSheet;
 
+    /// <summary>Fullscreen exit (Windows caption button batch): invoked
+    /// by the exitFullscreen bridge method; exits native fullscreen if
+    /// active and reports whether it did. Wired by the page (it owns the
+    /// presenter). Null = no fullscreen support. Never throws.</summary>
+    public Func<bool>? ExitFullscreen;
+
+    /// <summary>Window-level Esc for fullscreen (Windows): the XAML key
+    /// path calls this on hard Escape before the remappable picker key.
+    /// True = consumed. Wired by the page. Never throws.</summary>
+    public Func<bool>? FullscreenEscPressed;
+
     /// <summary>Popup router: the page shows Cancel / Same tab /
     /// New window and returns 0 / 1 / 2. Wired by the page (it owns
     /// the prompt + the transient page push); platforms only capture
